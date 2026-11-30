@@ -14,6 +14,7 @@ export type YahooQuote = {
   fiftyTwoHigh?: number;
   fiftyTwoLow?: number;
   marketCap?: number;
+  priceAsOf: number;
   candles: Candle[];
 };
 
@@ -41,6 +42,10 @@ export async function fetchYahooChart(yahooSymbol: string, range = "1y", interva
     const last = candles[candles.length - 1];
     if (!last) return null;
     const ltp = meta.regularMarketPrice ?? last.c;
+    const regularMarketTime = Number(meta.regularMarketTime);
+    const priceAsOf = Number.isFinite(regularMarketTime) && regularMarketTime > 0
+      ? regularMarketTime * 1000
+      : last.t;
     const prev = meta.chartPreviousClose ?? meta.previousClose ?? candles[candles.length - 2]?.c ?? ltp;
     return {
       symbol: meta.symbol ?? yahooSymbol,
@@ -55,12 +60,25 @@ export async function fetchYahooChart(yahooSymbol: string, range = "1y", interva
       fiftyTwoHigh: meta.fiftyTwoWeekHigh,
       fiftyTwoLow: meta.fiftyTwoWeekLow,
       marketCap: meta.marketCap,
+      priceAsOf,
       candles,
     };
   } catch (e) {
     console.error("[yahoo] fetch failed", yahooSymbol, e);
     return null;
   }
+}
+
+export function recommendationQuoteSnapshot(quote: Pick<YahooQuote, "ltp" | "priceAsOf">) {
+  const price = Number(quote.ltp);
+  const timestamp = Number(quote.priceAsOf);
+  if (!Number.isFinite(price) || price <= 0) throw new Error("Invalid quote price");
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) throw new Error("Invalid quote timestamp");
+  return {
+    entry_price: Number(price.toFixed(2)),
+    recommended_at: date.toISOString(),
+  };
 }
 
 // ---------- Indicators ----------

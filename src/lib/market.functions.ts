@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { fetchYahooChart } from "./yahoo.server";
+import { fetchYahooChart, recommendationQuoteSnapshot } from "./yahoo.server";
 import {
   combine, detectBreakout, scoreFundamental, scoreMacro, scoreMonthly, scoreRS, scoreVolume, scoreWeekly,
   TOP_PICK_SWING_THRESHOLD,
@@ -403,6 +403,7 @@ export const runAgents = createServerFn({ method: "POST" })
 
       const newPicks = chosen.map(({ x, s }) => {
         const d = approvedMap.get(x.u.symbol);
+        const quoteSnapshot = recommendationQuoteSnapshot(x.q);
         const agentNotes: Record<string, string> = {};
         if (aiOk) {
           for (const [id, sp] of Object.entries<any>(deliberation.specialists)) {
@@ -413,7 +414,7 @@ export const runAgents = createServerFn({ method: "POST" })
         return {
           symbol: x.u.symbol, name: x.u.name, sector: x.u.sector,
           ltp: x.q.ltp,
-          entry_price: Number(x.breakout.breakout_price.toFixed(2)),
+          ...quoteSnapshot,
           swing_score: d ? d.conviction : s.swing,
           monthly_score: s.monthly, weekly_score: s.weekly,
           history_score: s.history, volume_score: s.volume, rs_score: s.rs,

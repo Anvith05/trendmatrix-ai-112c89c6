@@ -28,10 +28,11 @@ type Rec = {
   recommended_at: string; archived_at: string | null; expires_at: string;
 };
 
-function _fmtDate(s: string) {
-  return new Date(s).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+function formatSnapshotTime(s: string) {
+  const date = new Date(s);
+  if (!Number.isFinite(date.getTime())) return "time unavailable";
+  return `${date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" })} IST`;
 }
-void _fmtDate;
 
 
 function timeLeft(expires: string) {
@@ -252,6 +253,7 @@ function PickCard({ r, onRemoved, onRead }: { r: Rec; onRemoved: () => void; onR
         )}
         <span className="ml-auto text-[10px] font-mono text-muted-foreground">{timeLeft(r.expires_at)}</span>
       </div>
+      <div className="mt-1 text-[10px] font-mono text-muted-foreground">Price snapshot · {formatSnapshotTime(r.recommended_at)}</div>
 
       <PickChart symbol={r.symbol} entry={Number(r.entry_price ?? 0)} />
 

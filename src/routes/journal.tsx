@@ -29,7 +29,7 @@ type Entry = {
 
 function fmt(d: string | null) {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-IN", { dateStyle: "medium" });
+  return `${new Date(d).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" })} IST`;
 }
 
 function pct(cur: number | null, entry: number) {
@@ -115,7 +115,7 @@ function Section({ title, icon, entries, onChanged }: { title: string; icon: Rea
               <th className="px-3 py-2">Symbol</th>
               <th className="px-3 py-2">Sector</th>
               <th className="px-3 py-2">Kind</th>
-              <th className="px-3 py-2">Suggested</th>
+              <th className="px-3 py-2">Suggested (IST)</th>
               <th className="px-3 py-2">Entry</th>
               <th className="px-3 py-2">Target</th>
               <th className="px-3 py-2">Current</th>
