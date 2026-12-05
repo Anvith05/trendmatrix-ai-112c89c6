@@ -23,6 +23,7 @@ export type Database = {
           message: string
           role: string
         }
+        ComputedFields: never
         Insert: {
           agent: string
           context?: Json | null
@@ -52,6 +53,7 @@ export type Database = {
           started_at: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           error?: string | null
           finished_at?: string | null
@@ -88,6 +90,7 @@ export type Database = {
           win_rate: number
           winners: number
         }
+        ComputedFields: never
         Insert: {
           avg_return?: number
           finished_at?: string | null
@@ -138,6 +141,7 @@ export type Database = {
           wrong_marked_at: string | null
           wrong_reason: string | null
         }
+        ComputedFields: never
         Insert: {
           bars_held?: number | null
           base_range_pct?: number | null
@@ -209,6 +213,7 @@ export type Database = {
           tags: string[] | null
           target_price: number | null
         }
+        ComputedFields: never
         Insert: {
           closed_at?: string | null
           current_price?: number | null
@@ -249,17 +254,18 @@ export type Database = {
       }
       price_cache: {
         Row: {
-          payload: Json
+          payload: NonNullable<Json>
           symbol: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          payload: Json
+          payload: NonNullable<Json>
           symbol: string
           updated_at?: string
         }
         Update: {
-          payload?: Json
+          payload?: NonNullable<Json>
           symbol?: string
           updated_at?: string
         }
@@ -287,6 +293,7 @@ export type Database = {
           volume_score: number
           weekly_score: number
         }
+        ComputedFields: never
         Insert: {
           change_pct?: number | null
           created_at?: string
@@ -363,6 +370,7 @@ export type Database = {
           volume_score: number
           weekly_score: number
         }
+        ComputedFields: never
         Insert: {
           archived_at?: string | null
           entry_price?: number | null
@@ -413,39 +421,40 @@ export type Database = {
       }
       risk_reports: {
         Row: {
-          actions: Json
+          actions: NonNullable<Json>
           created_at: string
-          drivers: Json
+          drivers: NonNullable<Json>
           headline: string
-          headlines: Json
+          headlines: NonNullable<Json>
           id: string
-          market: Json
+          market: NonNullable<Json>
           risk_level: string
           risk_score: number
           source: string
           summary: string
         }
+        ComputedFields: never
         Insert: {
-          actions?: Json
+          actions?: NonNullable<Json>
           created_at?: string
-          drivers?: Json
+          drivers?: NonNullable<Json>
           headline?: string
-          headlines?: Json
+          headlines?: NonNullable<Json>
           id?: string
-          market?: Json
+          market?: NonNullable<Json>
           risk_level?: string
           risk_score?: number
           source?: string
           summary?: string
         }
         Update: {
-          actions?: Json
+          actions?: NonNullable<Json>
           created_at?: string
-          drivers?: Json
+          drivers?: NonNullable<Json>
           headline?: string
-          headlines?: Json
+          headlines?: NonNullable<Json>
           id?: string
-          market?: Json
+          market?: NonNullable<Json>
           risk_level?: string
           risk_score?: number
           source?: string
@@ -465,6 +474,7 @@ export type Database = {
           symbol: string
           yahoo_symbol: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           created_at?: string
@@ -501,6 +511,7 @@ export type Database = {
           symbol: string | null
           tags: string[] | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           features?: Json | null
