@@ -35,9 +35,32 @@ function AgentsPage() {
 function Agents() {
   const fetchDelib = useServerFn(getLatestDeliberation);
   const [d, setD] = useState<any>(null);
-  useEffect(() => { fetchDelib().then(setD).catch(() => {}); }, []);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    fetchDelib()
+      .then(setD)
+      .catch((e) => setLoadError(String(e?.message ?? e)))
+      .finally(() => setLoading(false));
+  }, []);
+  const statusFor = (id: string) => {
+    if (loading) return { label: "loading", tone: "border-border text-muted-foreground" };
+    if (loadError) return { label: "load error", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
+    if (!d) return { label: "no scan yet", tone: "border-border text-muted-foreground" };
+    if (d.error) return { label: "failed", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
+    if (id === "data") return { label: "live data", tone: "border-success/40 bg-success/10 text-success" };
+    if (id === "master") {
+      return d.master
+        ? { label: "completed", tone: "border-success/40 bg-success/10 text-success" }
+        : { label: "not run", tone: "border-border text-muted-foreground" };
+    }
+    const specialist = d.specialists?.[id];
+    if (specialist?.error) return { label: "failed", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
+    if (specialist) return { label: "completed", tone: "border-success/40 bg-success/10 text-success" };
+    return { label: d.skipped ? "not run" : "no result", tone: "border-border text-muted-foreground" };
+  };
   const view = (id: string) => {
-    if (!d) return { summary: "", accepted: [] as string[], rejected: [] as string[] };
+    if (!d) return { summary: loadError ? `Could not load the latest scan: ${loadError}` : "", accepted: [] as string[], rejected: [] as string[] };
     if (id === "data") return {
       summary: `Scanned ${d.scanned ?? "?"} instruments; ${d.shortlist?.length ?? 0} in the breakout entry window.`,
       accepted: d.shortlist ?? [], rejected: [] as string[] };
@@ -68,6 +91,7 @@ function Agents() {
         <div className="space-y-3">
           {agents.map((a, i) => {
             const r = view(a.id);
+            const status = statusFor(a.id);
             return (
               <div key={a.id} className="relative rounded-xl glass p-5">
                 <div className="flex flex-wrap items-start gap-4">
@@ -78,7 +102,7 @@ function Agents() {
                     <div className="flex flex-wrap items-center gap-3">
                       <div className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Agent {i + 1}</div>
                       <h3 className="text-lg font-semibold">{a.name}</h3>
-                      <span className="rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[10px] font-mono uppercase text-success">{d && !d.error ? "live AI" : "idle"}</span>
+                      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-mono uppercase ${status.tone}`}>{status.label}</span>
                     </div>
                     <p className="mt-2 text-sm text-muted-foreground">{ROLE[a.id]}</p>
                     {r.summary && <p className="mt-1 text-sm">{r.summary}</p>}
@@ -134,11 +158,17 @@ function AgentChat({ agent }: { agent: string }) {
   const [msgs, setMsgs] = useState<{ role: string; message: string; created_at: string }[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   async function load() {
-    const rows = await fetchChat({ data: { agent } });
-    setMsgs((rows as any[]).filter((r) => r.role === "user" || r.role === "assistant" || r.role === "rule"));
+    try {
+      const rows = await fetchChat({ data: { agent } });
+      setMsgs((rows as any[]).filter((r) => r.role === "user" || r.role === "assistant" || r.role === "rule"));
+      setError(null);
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e));
+    }
   }
   useEffect(() => { if (open && ok) load(); }, [open, ok]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
@@ -146,10 +176,13 @@ function AgentChat({ agent }: { agent: string }) {
   async function submit() {
     if (!text.trim()) return;
     setBusy(true);
+    setError(null);
     try {
       await send({ data: { agent, message: text.trim() } });
       setText("");
       await load();
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e));
     } finally { setBusy(false); }
   }
 
@@ -186,6 +219,7 @@ function AgentChat({ agent }: { agent: string }) {
             ))}
             <div ref={endRef} />
           </div>
+          {error && <p role="alert" className="mt-2 text-xs text-destructive">Agent reply failed: {error}</p>}
           <div className="mt-2 flex gap-2">
             <input value={text} onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !busy) submit(); }}
