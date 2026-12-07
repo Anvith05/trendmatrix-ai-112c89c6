@@ -8,7 +8,14 @@ import { getAgentChat, sendAgentChat, backtestWeekly, getLatestDeliberation } fr
 import { ChevronRight, Cpu, CheckCircle2, XCircle, MessageSquare, Send, Loader2, Sparkles } from "lucide-react";
 
 export const Route = createFileRoute("/agents")({ component: AgentsPage,
-  head: () => ({ meta: [{ title: "AI Agent Flow · TrendMatrix AI" }] }),
+  head: () => ({ meta: [
+    { title: "AI Agent Flow · TrendMatrix AI" },
+    { name: "description", content: "Review the latest NSE/BSE stock debate from TrendMatrix AI’s specialist and Master agents." },
+    { property: "og:title", content: "AI Agent Flow · TrendMatrix AI" },
+    { property: "og:description", content: "See specialist opinions and Master decisions from the latest Indian stock scan." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+  ] }),
 });
 
 const ROLE: Record<string, string> = {
@@ -21,6 +28,17 @@ const ROLE: Record<string, string> = {
   macro: "AI agent: checks whether the market regime supports new long entries.",
   master: "AI agent: reads every specialist opinion and makes the final, accountable call (max 5).",
 };
+
+function isCreditExhaustion(value: unknown) {
+  return /\b402\b|payment[_ ]required|not enough credits|insufficient credits|top_up/i.test(String(value ?? ""));
+}
+
+function readableAgentError(value: unknown) {
+  if (isCreditExhaustion(value)) {
+    return "AI analysis is paused because workspace AI credits are exhausted. No AI opinion was generated for this scan.";
+  }
+  return String(value ?? "The AI request failed.");
+}
 
 function AgentsPage() {
   return (
@@ -47,7 +65,7 @@ function Agents() {
     if (loading) return { label: "loading", tone: "border-border text-muted-foreground" };
     if (loadError) return { label: "load error", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
     if (!d) return { label: "no scan yet", tone: "border-border text-muted-foreground" };
-    if (d.error) return { label: "failed", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
+    if (d.error) return { label: isCreditExhaustion(d.error) ? "credits needed" : "failed", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
     if (id === "data") return { label: "live data", tone: "border-success/40 bg-success/10 text-success" };
     if (id === "master") {
       return d.master
@@ -55,24 +73,24 @@ function Agents() {
         : { label: "not run", tone: "border-border text-muted-foreground" };
     }
     const specialist = d.specialists?.[id];
-    if (specialist?.error) return { label: "failed", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
+    if (specialist?.error) return { label: isCreditExhaustion(specialist.error) ? "credits needed" : "failed", tone: "border-destructive/40 bg-destructive/10 text-destructive" };
     if (specialist) return { label: "completed", tone: "border-success/40 bg-success/10 text-success" };
     return { label: d.skipped ? "not run" : "no result", tone: "border-border text-muted-foreground" };
   };
   const view = (id: string) => {
-    if (!d) return { summary: loadError ? `Could not load the latest scan: ${loadError}` : "", accepted: [] as string[], rejected: [] as string[] };
+    if (!d) return { summary: loadError ? `Could not load the latest scan: ${readableAgentError(loadError)}` : "", accepted: [] as string[], rejected: [] as string[] };
     if (id === "data") return {
       summary: `Scanned ${d.scanned ?? "?"} instruments; ${d.shortlist?.length ?? 0} in the breakout entry window.`,
       accepted: d.shortlist ?? [], rejected: [] as string[] };
     if (id === "master") {
       const ds = d.master?.decisions ?? [];
-      return { summary: d.master?.summary ?? d.error ?? d.skipped ?? "",
+      return { summary: d.master?.summary ?? (d.error ? readableAgentError(d.error) : d.skipped ?? ""),
         accepted: ds.filter((x: any) => x.approve).map((x: any) => `${x.symbol} ${x.conviction}: ${x.thesis}`),
         rejected: ds.filter((x: any) => !x.approve).map((x: any) => `${x.symbol}: ${x.key_risk}`) };
     }
     const sp = d.specialists?.[id];
-    if (!sp) return { summary: d.error ? `Unavailable: ${d.error}` : d.skipped ?? "", accepted: [], rejected: [] };
-    return { summary: sp.error ? `Unavailable: ${sp.error}` : sp.summary,
+    if (!sp) return { summary: d.error ? `Unavailable: ${readableAgentError(d.error)}` : d.skipped ?? "", accepted: [], rejected: [] };
+    return { summary: sp.error ? `Unavailable: ${readableAgentError(sp.error)}` : sp.summary,
       accepted: sp.opinions.filter((o: any) => o.verdict === "bullish").map((o: any) => `${o.symbol} ${Math.round(o.score)}: ${o.reasoning}`),
       rejected: sp.opinions.filter((o: any) => o.verdict !== "bullish").map((o: any) => `${o.symbol} (${o.verdict}): ${o.reasoning}`) };
   };
@@ -219,7 +237,7 @@ function AgentChat({ agent }: { agent: string }) {
             ))}
             <div ref={endRef} />
           </div>
-          {error && <p role="alert" className="mt-2 text-xs text-destructive">Agent reply failed: {error}</p>}
+          {error && <p role="alert" className="mt-2 text-xs text-destructive">Agent reply failed: {readableAgentError(error)}</p>}
           <div className="mt-2 flex gap-2">
             <input value={text} onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !busy) submit(); }}

@@ -10,7 +10,14 @@ import { Search, TrendingUp, TrendingDown, Activity, Loader2, Upload, Brain, Spa
 
 export const Route = createFileRoute("/research")({
   component: Research,
-  head: () => ({ meta: [{ title: "Research · TrendMatrix AI" }, { name: "description", content: "Live NSE/BSE price + 8-agent AI analytics for any Indian stock." }] }),
+  head: () => ({ meta: [
+    { title: "Stock Research · TrendMatrix AI" },
+    { name: "description", content: "Explore live NSE/BSE prices, technical signals, training examples, and agent analysis for Indian stocks." },
+    { property: "og:title", content: "Stock Research · TrendMatrix AI" },
+    { property: "og:description", content: "Research Indian stocks with live quotes, technical signals, and TrendMatrix agent analysis." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+  ] }),
 });
 
 const AGENT_LABELS: [string, string][] = [

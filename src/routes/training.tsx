@@ -8,7 +8,14 @@ import { extractTrainingFeatures } from "@/lib/training.functions";
 import { Brain, Upload, Trash2, ImageIcon, Tag, Sparkles, TrendingUp, Activity, Gauge } from "lucide-react";
 
 export const Route = createFileRoute("/training")({ component: TrainingLabPage,
-  head: () => ({ meta: [{ title: "AI Training Lab · TrendMatrix AI" }] }),
+  head: () => ({ meta: [
+    { title: "AI Training Lab · TrendMatrix AI" },
+    { name: "description", content: "Manage chart examples and labels used to teach TrendMatrix AI’s Indian-market pattern agents." },
+    { property: "og:title", content: "AI Training Lab · TrendMatrix AI" },
+    { property: "og:description", content: "Build a labeled chart library for Indian stock pattern analysis." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+  ] }),
 });
 
 const LABELS = [

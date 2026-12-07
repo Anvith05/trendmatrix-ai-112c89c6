@@ -9,6 +9,10 @@ export const Route = createFileRoute("/")({ component: Landing,
     meta: [
       { title: "TrendMatrix AI — Indian Swing Trading Intelligence" },
       { name: "description", content: "Multi-agent AI platform combining monthly trend analysis, weekly consolidation intelligence, and sector-wide accumulation detection for Indian swing trading." },
+      { property: "og:title", content: "TrendMatrix AI — Indian Swing Trading Intelligence" },
+      { property: "og:description", content: "Multi-agent analysis for Indian swing trading, combining monthly trends, weekly consolidations, and sector strength." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
     ],
   }),
 });

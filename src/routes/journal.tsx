@@ -16,6 +16,10 @@ export const Route = createFileRoute("/journal")({
   head: () => ({ meta: [
     { title: "Trade Journal · TrendMatrix AI" },
     { name: "description", content: "Auto-logged AI recommendations with win rate, losers, and in-progress status." },
+    { property: "og:title", content: "Trade Journal · TrendMatrix AI" },
+    { property: "og:description", content: "Track suggested entries, targets, trade outcomes, and peak rises for Indian swing trades." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
   ] }),
 });
 

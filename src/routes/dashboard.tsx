@@ -11,7 +11,14 @@ type Cat = "bullish_monthly" | "weekly_consolidation" | "synced_sector" | "high_
 
 export const Route = createFileRoute("/dashboard")({
   component: Dashboard,
-  head: () => ({ meta: [{ title: "Terminal · TrendMatrix AI" }] }),
+  head: () => ({ meta: [
+    { title: "Market Dashboard · TrendMatrix AI" },
+    { name: "description", content: "Live NSE/BSE market rankings, agent scans, sector scores, and breakout candidates." },
+    { property: "og:title", content: "Market Dashboard · TrendMatrix AI" },
+    { property: "og:description", content: "Track Indian market rankings, sector strength, and current breakout candidates." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+  ] }),
 });
 
 function Dashboard() {

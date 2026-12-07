@@ -15,6 +15,10 @@ export const Route = createFileRoute("/picks")({
   head: () => ({ meta: [
     { title: "Top Picks · TrendMatrix AI" },
     { name: "description", content: "Top 5 AI-recommended swing trades from NSE/BSE with full pattern-match conviction." },
+    { property: "og:title", content: "Top Picks · TrendMatrix AI" },
+    { property: "og:description", content: "Review active Indian swing setups, entry snapshots, specialist opinions, and undervalued candidates." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
   ] }),
 });
 
