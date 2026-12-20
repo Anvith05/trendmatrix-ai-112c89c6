@@ -81,6 +81,8 @@ function TrainingLab() {
   useEffect(() => { load(); }, []);
 
   function publicUrl(path: string) {
+    // Imported historical charts can live at absolute URLs outside storage.
+    if (/^https?:\/\//i.test(path)) return path;
     return supabase.storage.from("training-charts").getPublicUrl(path).data.publicUrl;
   }
 
@@ -129,7 +131,9 @@ function TrainingLab() {
 
   async function remove(r: Row) {
     if (!confirm("Delete this example?")) return;
-    await supabase.storage.from("training-charts").remove([r.image_path]);
+    if (!/^https?:\/\//i.test(r.image_path)) {
+      await supabase.storage.from("training-charts").remove([r.image_path]);
+    }
     await supabase.from("training_examples").delete().eq("id", r.id);
     await load();
   }
