@@ -82,12 +82,16 @@ export type Database = {
       backtest_runs: {
         Row: {
           avg_return: number
+          description: string | null
           finished_at: string | null
           from_date: string
           id: string
+          label: string | null
           losers: number
           notes: string | null
           started_at: string
+          stats: Json | null
+          strategy: Json | null
           to_date: string
           total_trades: number
           win_rate: number
@@ -96,12 +100,16 @@ export type Database = {
         ComputedFields: never
         Insert: {
           avg_return?: number
+          description?: string | null
           finished_at?: string | null
           from_date: string
           id?: string
+          label?: string | null
           losers?: number
           notes?: string | null
           started_at?: string
+          stats?: Json | null
+          strategy?: Json | null
           to_date: string
           total_trades?: number
           win_rate?: number
@@ -109,12 +117,16 @@ export type Database = {
         }
         Update: {
           avg_return?: number
+          description?: string | null
           finished_at?: string | null
           from_date?: string
           id?: string
+          label?: string | null
           losers?: number
           notes?: string | null
           started_at?: string
+          stats?: Json | null
+          strategy?: Json | null
           to_date?: string
           total_trades?: number
           win_rate?: number
