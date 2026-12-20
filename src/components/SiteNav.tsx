@@ -16,6 +16,7 @@ export function SiteNav() {
           {[
             { to: "/dashboard", label: "Dashboard" },
             { to: "/picks", label: "Top Picks" },
+            { to: "/debate", label: "AI Debate" },
             { to: "/journal", label: "Journal" },
             { to: "/research", label: "Research" },
             { to: "/agents", label: "AI Agents" },

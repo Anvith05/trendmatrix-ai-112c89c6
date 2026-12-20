@@ -419,11 +419,11 @@ export const runAgents = createServerFn({ method: "POST" })
           x.monthly_score >= 60 &&                 // monthly trend up
           x.weekly_score >= 55 &&                  // some base structure
           x.volume_score >= 55 &&                  // volume not drying badly
-          quality >= 68 &&
+          quality >= 72 &&
           x.tags.length > 0,
         )
         .sort((a, b) => b.quality - a.quality)
-        .slice(0, 5);
+        .slice(0, 3);
 
       // 3) Avoid re-suggesting a stock that is already in flight.
       const { data: activeRows } = await supabaseAdmin
@@ -491,7 +491,7 @@ export const runAgents = createServerFn({ method: "POST" })
             trainingSummary: ex.length ? ex.join("\n") : "(no training examples yet)",
             journalLessons: lessonRules.length ? lessonRules.map((r) => "- " + r).join("\n") : "(no lessons yet)",
             macroContext: `Nifty 50 macro score ${macro}/100, Nifty 30-day return ${nRet.toFixed(1)}%. Sector scores: ${JSON.stringify(sectorScore)}\nGLOBAL MACRO SENTINEL: ${sentinel}`,
-            maxPicks: 5,
+            maxPicks: 3,
           });
           approvedMap = new Map(deliberation.approved.map((d: any) => [d.symbol, d]));
         } catch (e: any) {
@@ -601,11 +601,71 @@ export const getRecommendations = createServerFn({ method: "GET" }).handler(asyn
 
   const { data: active } = await supabaseAdmin
     .from("recommendations").select("*").eq("status", "active")
-    .order("swing_score", { ascending: false }).limit(5);
+    .order("swing_score", { ascending: false }).limit(3);
   const { data: history } = await supabaseAdmin
     .from("recommendations").select("*").eq("status", "historical")
     .order("archived_at", { ascending: false }).limit(50);
   return { active: active ?? [], history: history ?? [] };
+});
+
+export type DeliberationOpinion = { symbol: string; verdict: "bullish" | "neutral" | "bearish"; score: number; reasoning: string };
+export type DeliberationSpecialist = { summary: string; opinions: DeliberationOpinion[]; error?: string };
+export type DeliberationDecision = {
+  symbol: string; approve: boolean; conviction: number; stop_loss: number;
+  thesis: string; key_risk: string; aim_target_pct: number;
+};
+export type DeliberationView = {
+  at: string | null;
+  model: string | null;
+  run_id: string | null;
+  scanned: number | null;
+  shortlist: string[];
+  picked: string[];
+  error: string | null;
+  specialists: Record<string, DeliberationSpecialist>;
+  master: { summary: string; decisions: DeliberationDecision[] } | null;
+  names: Record<string, string>;
+};
+
+// Full agent-debate transcript of the latest scan, for the AI Debate page.
+export const getDeliberation = createServerFn({ method: "GET" }).handler(async (): Promise<DeliberationView> => {
+  const empty: DeliberationView = {
+    at: null, model: null, run_id: null, scanned: null, shortlist: [], picked: [],
+    error: null, specialists: {}, master: null, names: {},
+  };
+  const { data } = await supabaseAdmin
+    .from("price_cache").select("payload, updated_at").eq("symbol", "__DELIBERATION__").maybeSingle();
+  const p: any = data?.payload;
+  if (!p) return empty;
+
+  const symbols = new Set<string>([
+    ...(Array.isArray(p.shortlist) ? p.shortlist : []),
+    ...(Array.isArray(p.picked) ? p.picked : []),
+  ]);
+  for (const s of Object.values<any>(p.specialists ?? {}))
+    for (const o of s?.opinions ?? []) if (o?.symbol) symbols.add(o.symbol);
+  for (const d of p.master?.decisions ?? []) if (d?.symbol) symbols.add(d.symbol);
+
+  const names: Record<string, string> = {};
+  const list = [...symbols];
+  for (let i = 0; i < list.length; i += 200) {
+    const { data: rows } = await supabaseAdmin
+      .from("stock_universe").select("symbol, name").in("symbol", list.slice(i, i + 200));
+    for (const r of rows ?? []) names[r.symbol] = r.name ?? r.symbol;
+  }
+
+  return {
+    at: p.at ?? data?.updated_at ?? null,
+    model: p.model ?? null,
+    run_id: p.run_id ?? null,
+    scanned: p.scanned ?? null,
+    shortlist: p.shortlist ?? [],
+    picked: p.picked ?? [],
+    error: p.error ?? null,
+    specialists: p.specialists ?? {},
+    master: p.master ?? null,
+    names,
+  };
 });
 
 export const TOP_PICK_THRESHOLD = TOP_PICK_SWING_THRESHOLD;
