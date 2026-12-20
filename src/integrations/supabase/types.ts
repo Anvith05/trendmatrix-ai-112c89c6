@@ -197,6 +197,37 @@ export type Database = {
           },
         ]
       }
+      debate_messages: {
+        Row: {
+          content: string
+          created_at: string
+          id: number
+          meta: Json | null
+          reply_to: number | null
+          session_id: string
+          speaker: string
+        }
+        ComputedFields: never
+        Insert: {
+          content: string
+          created_at?: string
+          id?: never
+          meta?: Json | null
+          reply_to?: number | null
+          session_id: string
+          speaker: string
+        }
+        Update: {
+          content?: string
+          created_at?: string
+          id?: never
+          meta?: Json | null
+          reply_to?: number | null
+          session_id?: string
+          speaker?: string
+        }
+        Relationships: []
+      }
       journal_entries: {
         Row: {
           closed_at: string | null
