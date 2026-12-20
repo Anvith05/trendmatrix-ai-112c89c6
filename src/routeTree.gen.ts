@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as DebateRouteImport } from './routes/debate'
+import { Route as JournalRouteImport } from './routes/journal'
 import { Route as MacroRouteImport } from './routes/macro'
 import { Route as PicksRouteImport } from './routes/picks'
 import { Route as ResearchRouteImport } from './routes/research'
@@ -40,6 +41,11 @@ const DashboardRoute = DashboardRouteImport.update({
 const DebateRoute = DebateRouteImport.update({
   id: '/debate',
   path: '/debate',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const JournalRoute = JournalRouteImport.update({
+  id: '/journal',
+  path: '/journal',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MacroRoute = MacroRouteImport.update({
@@ -88,6 +94,7 @@ export interface FileRoutesByFullPath {
   '/agents': typeof AgentsRoute
   '/dashboard': typeof DashboardRoute
   '/debate': typeof DebateRoute
+  '/journal': typeof JournalRoute
   '/macro': typeof MacroRoute
   '/picks': typeof PicksRoute
   '/research': typeof ResearchRoute
@@ -102,6 +109,7 @@ export interface FileRoutesByTo {
   '/agents': typeof AgentsRoute
   '/dashboard': typeof DashboardRoute
   '/debate': typeof DebateRoute
+  '/journal': typeof JournalRoute
   '/macro': typeof MacroRoute
   '/picks': typeof PicksRoute
   '/research': typeof ResearchRoute
@@ -117,6 +125,7 @@ export interface FileRoutesById {
   '/agents': typeof AgentsRoute
   '/dashboard': typeof DashboardRoute
   '/debate': typeof DebateRoute
+  '/journal': typeof JournalRoute
   '/macro': typeof MacroRoute
   '/picks': typeof PicksRoute
   '/research': typeof ResearchRoute
@@ -133,6 +142,7 @@ export interface FileRouteTypes {
     | '/agents'
     | '/dashboard'
     | '/debate'
+    | '/journal'
     | '/macro'
     | '/picks'
     | '/research'
@@ -147,6 +157,7 @@ export interface FileRouteTypes {
     | '/agents'
     | '/dashboard'
     | '/debate'
+    | '/journal'
     | '/macro'
     | '/picks'
     | '/research'
@@ -161,6 +172,7 @@ export interface FileRouteTypes {
     | '/agents'
     | '/dashboard'
     | '/debate'
+    | '/journal'
     | '/macro'
     | '/picks'
     | '/research'
@@ -176,6 +188,7 @@ export interface RootRouteChildren {
   AgentsRoute: typeof AgentsRoute
   DashboardRoute: typeof DashboardRoute
   DebateRoute: typeof DebateRoute
+  JournalRoute: typeof JournalRoute
   MacroRoute: typeof MacroRoute
   PicksRoute: typeof PicksRoute
   ResearchRoute: typeof ResearchRoute
@@ -214,6 +227,13 @@ declare module '@tanstack/react-router' {
       path: '/debate'
       fullPath: '/debate'
       preLoaderRoute: typeof DebateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/journal': {
+      id: '/journal'
+      path: '/journal'
+      fullPath: '/journal'
+      preLoaderRoute: typeof JournalRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/macro': {
@@ -280,6 +300,7 @@ const rootRouteChildren: RootRouteChildren = {
   AgentsRoute: AgentsRoute,
   DashboardRoute: DashboardRoute,
   DebateRoute: DebateRoute,
+  JournalRoute: JournalRoute,
   MacroRoute: MacroRoute,
   PicksRoute: PicksRoute,
   ResearchRoute: ResearchRoute,
