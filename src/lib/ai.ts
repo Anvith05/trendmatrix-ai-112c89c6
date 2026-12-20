@@ -48,7 +48,11 @@ const PROVIDER_DEFAULTS: Record<Provider, { chat: string; reasoning: string; vis
   openrouter: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
   custom: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
   lovable: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
-  gemini: { chat: "gemini-2.5-flash", reasoning: "gemini-2.5-pro", vision: "gemini-2.5-flash" },
+  // gemini-2.5-pro is not available on every key (404 "model not found"), and
+  // the whole deliberation layer rides on the reasoning model — default to the
+  // widely available flash tier so agents never fall over; override with
+  // AI_REASONING_MODEL when a stronger model is provisioned.
+  gemini: { chat: "gemini-2.5-flash", reasoning: "gemini-2.5-flash", vision: "gemini-2.5-flash" },
   openai: { chat: "gpt-4o-mini", reasoning: "gpt-4o", vision: "gpt-4o-mini" },
 };
 
@@ -88,7 +92,7 @@ function resolveConfig(): AiConfig | null {
     normalize = stripProviderPrefix;
   } else if (lovableKey) {
     provider = "lovable";
-    baseUrl = "https://ai.gateway.lovable.dev/v1";
+    baseUrl = "https://ai-gateway.lovable.dev";
     apiKey = lovableKey;
     normalize = (m) => m;
   } else {
@@ -177,9 +181,18 @@ export async function chatCompletions(body: ChatBody): Promise<any> {
     Authorization: `Bearer ${cfg.apiKey}`,
     "Content-Type": "application/json",
   };
-  if (cfg.provider === "lovable") headers["Lovable-API-Key"] = cfg.apiKey;
+  if (cfg.provider === "lovable") {
+    headers["Lovable-API-Key"] = cfg.apiKey;
+    headers["x-lovable-key"] = cfg.apiKey;
+  }
 
-  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+  // The Lovable gateway exposes /chat/completions/v1 (suffix, not prefix).
+  const url =
+    cfg.provider === "lovable"
+      ? `${cfg.baseUrl}/chat/completions/v1`
+      : `${cfg.baseUrl}/chat/completions`;
+
+  const res = await fetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(payload),

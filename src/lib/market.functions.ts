@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { selectAllPages } from "./sb-page";
 import { fetchYahooChart, recommendationQuoteSnapshot } from "./yahoo.server";
 import { chatCompletions } from "./ai";
 import { mapLimit } from "./concurrency";
@@ -195,7 +196,8 @@ const SCAN_CONCURRENCY = Number(process.env.SCAN_FETCH_CONCURRENCY ?? 12);
 const SCAN_BUDGET_MS = Number(process.env.SCAN_BUDGET_MS ?? 240_000);
 
 function selfContinueScan(_runId: string) {
-  const host = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "")
+  // Must use the public production alias — raw deployment aliases are SSO-walled (401).
+  const host = (process.env.VERCEL_PROJECT_PRODUCTION_URL || "trendmatrix-ai.vercel.app")
     .replace(/^https?:\/\//, "");
   if (!host) return;
   const secret = process.env.CRON_SECRET;
@@ -242,10 +244,11 @@ export const runAgents = createServerFn({ method: "POST" })
     });
 
     try {
-      const { data: universeRows } = await supabaseAdmin
-        .from("stock_universe").select("*").eq("active", true)
-        .order("symbol", { ascending: true });
-      const universe = universeRows ?? [];
+      const universe = await selectAllPages<any>((from, to) =>
+        supabaseAdmin
+          .from("stock_universe").select("*").eq("active", true)
+          .order("symbol", { ascending: true }).range(from, to),
+      );
       if (!universe.length) throw new Error("Empty universe");
 
       const benchmark = await getBenchmark();
@@ -568,10 +571,12 @@ export const getLatestRankings = createServerFn({ method: "GET" }).handler(async
     .from("agent_runs").select("*").eq("status", "success")
     .order("finished_at", { ascending: false }).limit(1).maybeSingle();
   if (!lastRun) return { run: null, rankings: [] as any[] };
-  const { data: rankings } = await supabaseAdmin
-    .from("rankings").select("*").eq("run_id", lastRun.id)
-    .order("swing_score", { ascending: false });
-  return { run: lastRun, rankings: rankings ?? [] };
+  const rankings = await selectAllPages<any>((from, to) =>
+    supabaseAdmin
+      .from("rankings").select("*").eq("run_id", lastRun.id)
+      .order("swing_score", { ascending: false }).order("symbol", { ascending: true }).range(from, to),
+  );
+  return { run: lastRun, rankings };
 });
 
 export const searchUniverse = createServerFn({ method: "GET" })
@@ -726,13 +731,17 @@ export const getTopSectors = createServerFn({ method: "GET" }).handler(async () 
     .from("agent_runs").select("*").eq("status", "success")
     .order("finished_at", { ascending: false }).limit(1).maybeSingle();
 
-  const { data: rk } = lastRun
-    ? await supabaseAdmin.from("rankings").select("*").eq("run_id", lastRun.id)
-    : { data: [] as any[] };
-  const rows = rk ?? [];
+  const rows = lastRun
+    ? await selectAllPages<any>((from, to) =>
+        supabaseAdmin.from("rankings").select("*").eq("run_id", lastRun.id)
+          .order("symbol", { ascending: true }).range(from, to),
+      )
+    : [];
 
-  const { data: uni } = await supabaseAdmin.from("stock_universe").select("symbol, kind, sector");
-  const kindMap = new Map((uni ?? []).map((u) => [u.symbol, u.kind ?? "stock"]));
+  const uni = await selectAllPages<any>((from, to) =>
+    supabaseAdmin.from("stock_universe").select("symbol, kind, sector").order("symbol", { ascending: true }).range(from, to),
+  );
+  const kindMap = new Map(uni.map((u) => [u.symbol, u.kind ?? "stock"]));
 
   const topSectorList = [...MOCK_SECTORS].sort((a, b) => b.syncScore - a.syncScore).slice(0, 3);
 
@@ -1311,9 +1320,10 @@ export const getSectorHeatmap = createServerFn({ method: "GET" }).handler(async 
     .order("finished_at", { ascending: false }).limit(1).maybeSingle();
   if (!lastRun) return { run: null, sectors: [] as any[] };
 
-  const { data: rk } = await supabaseAdmin
-    .from("rankings").select("*").eq("run_id", lastRun.id);
-  const rows = rk ?? [];
+  const rows = await selectAllPages<any>((from, to) =>
+    supabaseAdmin.from("rankings").select("*").eq("run_id", lastRun.id)
+      .order("symbol", { ascending: true }).range(from, to),
+  );
 
   const bySector = new Map<string, any[]>();
   for (const r of rows) {
@@ -1353,14 +1363,18 @@ export const getSectorDetail = createServerFn({ method: "GET" })
       .order("finished_at", { ascending: false }).limit(1).maybeSingle();
     if (!lastRun) return { run: null, sector: null, stocks: [] as any[] };
 
-    const { data: rk } = await supabaseAdmin
-      .from("rankings").select("*").eq("run_id", lastRun.id);
+    const rk = await selectAllPages<any>((from, to) =>
+      supabaseAdmin.from("rankings").select("*").eq("run_id", lastRun.id)
+        .order("symbol", { ascending: true }).range(from, to),
+    );
     const slug = (n: string) => n.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const list = (rk ?? []).filter((r) => slug(r.sector ?? "") === data.sectorId);
     if (!list.length) return { run: lastRun, sector: null, stocks: [] as any[] };
 
-    const { data: uni } = await supabaseAdmin.from("stock_universe").select("symbol, kind");
-    const kindMap = new Map((uni ?? []).map((u) => [u.symbol, u.kind ?? "stock"]));
+    const uni = await selectAllPages<any>((from, to) =>
+      supabaseAdmin.from("stock_universe").select("symbol, kind").order("symbol", { ascending: true }).range(from, to),
+    );
+    const kindMap = new Map(uni.map((u) => [u.symbol, u.kind ?? "stock"]));
     const avg = (a: number[]) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
 
     const stocks = list
