@@ -936,6 +936,8 @@ The app no longer depends on Lovable's cloud or its credit-metered AI gateway.
 It runs anywhere Node-compatible serverless output is supported — Vercel is the
 tested target.
 
+**Production (live)**: https://trendmatrix-ai.vercel.app
+
 1. **Supabase** — create a project (or reuse one), then run every file in
    `supabase/migrations/` in order (SQL editor or `supabase db push`). This
    creates the schema, seeds the 56-stock NSE universe and installs the
