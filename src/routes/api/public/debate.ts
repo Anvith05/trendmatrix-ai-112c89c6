@@ -2,15 +2,19 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   getDebateState,
   resetDebate,
-  runOpeningDebate,
-  runDebateReplies,
+  startOpening,
+  startReplies,
+  runDebateTurn,
+  driveDebateTurns,
   insertMessage,
 } from "@/lib/debate.server";
 
 // Operational endpoint for the AI Debate Room (used by cron/ops tooling):
 //   GET  -> room state
-//   POST { action: "state" | "kickoff" | "say" (with text) | "reset" }
-// Guarded by x-cron-secret when CRON_SECRET is set.
+//   POST { action: "state" | "kickoff" | "say" (with text) | "turn" | "run" | "reset" }
+// "turn" advances one panelist message; "run" drives turns in a paced loop
+// (budget-limited, resumes on the next call). Guarded by x-cron-secret when
+// CRON_SECRET is set.
 
 function authorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET;
@@ -31,7 +35,7 @@ export const Route = createFileRoute("/api/public/debate")({
           const body = await request.json().catch(() => ({}));
           const action = String(body.action ?? "state");
           if (action === "kickoff") {
-            await runOpeningDebate();
+            await startOpening();
             return Response.json({ ok: true, ...(await getDebateState()) });
           }
           if (action === "say") {
@@ -39,8 +43,16 @@ export const Route = createFileRoute("/api/public/debate")({
             if (!text) return Response.json({ ok: false, error: "text required" }, { status: 400 });
             const st = await getDebateState();
             const msg = await insertMessage({ session_id: st.session_id, speaker: "user", content: text, kind: "user" });
-            await runDebateReplies(msg);
+            await startReplies(msg);
             return Response.json({ ok: true, messageId: msg.id, ...(await getDebateState()) });
+          }
+          if (action === "turn") {
+            const r = await runDebateTurn();
+            return Response.json({ ok: true, ...r, ...(await getDebateState()) });
+          }
+          if (action === "run") {
+            const r = await driveDebateTurns();
+            return Response.json({ ok: true, ...r, ...(await getDebateState()) });
           }
           if (action === "reset") {
             return Response.json({ ok: true, ...(await resetDebate()) });

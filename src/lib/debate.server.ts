@@ -2,57 +2,80 @@
 // The panel (6 specialists + the Master) debates today's picks in a persistent
 // chat; the user can drop opinions into the room and ask doubts about the
 // picks — every panelist replies, grounded in the real scan data.
+//
+// Generation is TURN-BASED: each AI call is one short serverless turn
+// (runDebateTurn), driven by the client loop (or the ops API "run" action).
+// That keeps every request small, spaces calls out for the Gemini key's
+// ~5-10 req/min rate limit, and lets the UI show the debate unfold live.
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { chatText } from "./ai";
 import { PERSONAS, SPEAKER_ORDER, type DebateMessage } from "./debate.shared";
 
 const STATE_KEY = "__DEBATE_STATE__";
-const GENERATING_STALE_MS = 5 * 60_000;
+const TURN_STALE_MS = 4 * 60_000;
 
 function clip(s: unknown, n: number): string {
   const t = String(s ?? "").replace(/\s+/g, " ").trim();
   return t.length > n ? t.slice(0, n - 1) + "…" : t;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 // ---------------------------------------------------------------- state
+
+export type DebateMode = "idle" | "opening" | "replies";
 
 export type DebateState = {
   session_id: string;
-  generating: boolean;
+  mode: DebateMode;
+  queue: string[];        // remaining speakers this round
+  reply_to: number | null; // user message being answered (replies mode)
   messages: DebateMessage[];
 };
 
-async function loadStateRow(): Promise<{ session_id: string; generating: boolean; started_at: string | null }> {
+type StateRow = {
+  session_id: string;
+  mode: DebateMode;
+  queue: string[];
+  reply_to: number | null;
+  beat_at: string | null;
+};
+
+function normalize(p: any): StateRow {
+  return {
+    session_id: String(p?.session_id ?? ""),
+    mode: (p?.mode ?? (p?.generating ? "opening" : "idle")) as DebateMode,
+    queue: Array.isArray(p?.queue) ? p.queue : [],
+    reply_to: typeof p?.reply_to === "number" ? p.reply_to : null,
+    beat_at: p?.beat_at ?? p?.started_at ?? null,
+  };
+}
+
+async function writeState(st: Omit<StateRow, "beat_at"> & { beat_at?: string | null }): Promise<void> {
+  await supabaseAdmin.from("price_cache").upsert({
+    symbol: STATE_KEY,
+    payload: { ...st, beat_at: st.beat_at ?? new Date().toISOString() },
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "symbol" });
+}
+
+async function loadStateRow(): Promise<StateRow> {
   const { data } = await supabaseAdmin
     .from("price_cache").select("payload").eq("symbol", STATE_KEY).maybeSingle();
   const p: any = data?.payload;
   if (!p?.session_id) {
-    const session_id = crypto.randomUUID();
-    await supabaseAdmin.from("price_cache").upsert({
-      symbol: STATE_KEY,
-      payload: { session_id, generating: false, started_at: null },
-      updated_at: new Date().toISOString(),
-    }, { onConflict: "symbol" });
-    return { session_id, generating: false, started_at: null };
+    const fresh = { session_id: crypto.randomUUID(), mode: "idle" as const, queue: [], reply_to: null };
+    await writeState(fresh);
+    return { ...fresh, beat_at: new Date().toISOString() };
   }
-  return {
-    session_id: p.session_id,
-    generating: !!p.generating,
-    started_at: p.started_at ?? null,
-  };
-}
-
-async function setGenerating(session_id: string, generating: boolean): Promise<void> {
-  await supabaseAdmin.from("price_cache").upsert({
-    symbol: STATE_KEY,
-    payload: {
-      session_id,
-      generating,
-      started_at: generating ? new Date().toISOString() : null,
-    },
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "symbol" });
+  const st = normalize(p);
+  // Recover from a crashed turn: if the engine stalled mid-round, go idle.
+  if (st.mode !== "idle" && st.beat_at && Date.now() - new Date(st.beat_at).getTime() > TURN_STALE_MS) {
+    await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null });
+    return { ...st, mode: "idle", queue: [], reply_to: null };
+  }
+  return st;
 }
 
 async function insertMessage(m: {
@@ -74,32 +97,33 @@ async function insertMessage(m: {
   return data as DebateMessage;
 }
 
-export async function getDebateState(): Promise<DebateState> {
-  let st = await loadStateRow();
-  // Recover from a crashed generation: clear a stale "generating" flag.
-  if (st.generating && st.started_at && Date.now() - new Date(st.started_at).getTime() > GENERATING_STALE_MS) {
-    await setGenerating(st.session_id, false);
-    st = { ...st, generating: false };
-  }
+async function readMessages(session_id: string): Promise<DebateMessage[]> {
   const { data } = await supabaseAdmin
     .from("debate_messages")
     .select("id, session_id, speaker, content, reply_to, meta, created_at")
-    .eq("session_id", st.session_id)
+    .eq("session_id", session_id)
     .order("id", { ascending: true })
     .limit(500);
-  return { session_id: st.session_id, generating: st.generating, messages: (data ?? []) as DebateMessage[] };
+  return (data ?? []) as DebateMessage[];
+}
+
+export async function getDebateState(): Promise<DebateState> {
+  const st = await loadStateRow();
+  return {
+    session_id: st.session_id,
+    mode: st.mode,
+    queue: st.queue,
+    reply_to: st.reply_to,
+    messages: await readMessages(st.session_id),
+  };
 }
 
 export async function resetDebate(): Promise<DebateState> {
   const session_id = crypto.randomUUID();
   // Old transcripts stay in debate_messages (nothing is deleted) — the room
   // simply moves to a fresh session.
-  await supabaseAdmin.from("price_cache").upsert({
-    symbol: STATE_KEY,
-    payload: { session_id, generating: false, started_at: null },
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "symbol" });
-  return { session_id, generating: false, messages: [] };
+  await writeState({ session_id, mode: "idle", queue: [], reply_to: null });
+  return { session_id, mode: "idle", queue: [], reply_to: null, messages: [] };
 }
 
 // --------------------------------------------------------------- context
@@ -114,7 +138,7 @@ async function buildDebateContext(): Promise<string> {
   // The generated Row type is stale vs the live table (conviction/thesis/etc).
   const recs = (recRows ?? []) as any[];
 
-  const symbols = (recs ?? []).map((r) => r.symbol as string);
+  const symbols = recs.map((r) => r.symbol as string);
   const names: Record<string, string> = {};
   if (symbols.length) {
     const { data: rows } = await supabaseAdmin
@@ -123,15 +147,18 @@ async function buildDebateContext(): Promise<string> {
   }
 
   parts.push("## Today's approved picks (live)");
-  if (!(recs ?? []).length) {
+  if (!recs.length) {
     parts.push("(none — the panel approved zero picks this scan)");
   }
-  for (const r of recs ?? []) {
+  for (const r of recs) {
+    // Pick details live in the reasoning JSONB (master thesis, key_risk,
+    // stop_loss, aim_target_pct); swing_score carries the conviction.
+    const rsn = (r.reasoning ?? {}) as any;
     parts.push(
-      `- ${r.symbol} (${names[r.symbol] ?? r.symbol}): conviction ${r.conviction}/100, ` +
-      `swing score ${r.swing_score}, entry ${r.entry}, stop-loss ${r.stop_loss}, ` +
-      `target ${r.target} (+${r.aim_target_pct ?? "?"}%), sector ${r.sector}. ` +
-      `Thesis: ${clip(r.thesis, 300)} Key risk: ${clip(r.key_risk, 180)}`,
+      `- ${r.symbol} (${names[r.symbol] ?? r.symbol}): conviction ${r.swing_score}/100, ` +
+      `LTP ₹${r.ltp}, entry ₹${r.entry_price ?? "—"}, stop-loss ${rsn.stop_loss ?? "—"}, ` +
+      `target +${rsn.aim_target_pct ?? "?"}%, sector ${r.sector}, decided by ${rsn.decided_by ?? "?"}. ` +
+      `Thesis: ${clip(rsn.master ?? "", 300)} Key risk: ${clip(rsn.key_risk, 180)}`,
     );
   }
 
@@ -180,139 +207,123 @@ function personaSystem(id: string): string {
   return PANEL_INTRO.replace("{NAME}", p.name).replace("{BLURB}", p.blurb);
 }
 
-// ------------------------------------------------------------- generation
+// --------------------------------------------------------------- round control
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Queue the opening round: the panel speaks in order, Master closes. Fast —
+// actual generation happens one speaker per runDebateTurn call.
+export async function startOpening(): Promise<void> {
+  const st = await loadStateRow();
+  if (st.mode !== "idle") return;
 
-// Gemini's key is rate-limited (~10 req/min). chatCompletions already retries
-// twice quickly; on a 429 that surfaces, wait out the window and try again.
-async function chatWithRateRetry(system: string, user: string, temperature: number): Promise<string> {
-  for (let attempt = 0; ; attempt++) {
+  const messages = await readMessages(st.session_id);
+  const already = new Set(messages.filter((m) => m.meta?.kind === "opening").map((m) => m.speaker));
+  const queue = SPEAKER_ORDER.filter((id) => !already.has(id));
+  if (!queue.length) return;
+
+  await writeState({ session_id: st.session_id, mode: "opening", queue, reply_to: null });
+}
+
+// Queue the reply wave: the user spoke. Specialists answer (batches are
+// unnecessary now — turns are inherently paced), Master closes. Fast.
+export async function startReplies(userMessage: DebateMessage): Promise<void> {
+  const st = await loadStateRow();
+  if (st.mode !== "idle") return;
+
+  const queue = [...SPEAKER_ORDER]; // specialists first, master last
+  await writeState({ session_id: st.session_id, mode: "replies", queue, reply_to: userMessage.id });
+}
+
+// Generate exactly one panelist's message, then advance the queue. This is
+// the only place that calls the AI. Returns true when the round is done.
+export async function runDebateTurn(): Promise<{ done: boolean }> {
+  const st = await loadStateRow();
+  if (st.mode === "idle" || !st.queue.length) {
+    if (st.mode !== "idle") await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null });
+    return { done: true };
+  }
+
+  const id = st.queue[0];
+  const isMaster = id === "master";
+  const messages = await readMessages(st.session_id);
+  const transcript = transcriptTail(messages);
+  const context = await buildDebateContext();
+
+  let user: string;
+  if (st.mode === "opening") {
+    user = `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript || "(the room is just opening — you speak first)"}\n\n` +
+      (isMaster
+        ? "It is your turn to close the opening round. React to the panel where you agree or disagree, then give your verdict-level take on today's picks. 2-4 short sentences."
+        : `It is your turn to speak. Give your opening take on today's picks${transcript ? ", reacting to what the panel just said" : ""}. 2-4 short sentences.`);
+  } else {
+    const userMsg = messages.find((m) => m.id === st.reply_to);
+    const said = userMsg ? clip(userMsg.content, 800) : "(the user's message)";
+    if (isMaster) {
+      user = `DATA:\n${context}\n\nTHE ROOM (the user spoke and the panel answered):\n${transcript}\n\n` +
+        "Add the final-arbiter perspective: defend or revise today's picks in light of what the user raised, " +
+        "and end with one clear takeaway for them. 2-4 short sentences.";
+    } else {
+      user = `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript}\n\n` +
+        `THE USER JUST SAID:\n«${said}»\n\n` +
+        "Respond to the user directly — answer their doubt about the picks, or engage with their opinion. " +
+        "Use the real numbers (conviction, stop-loss, target) when defending a choice. " +
+        "If they made a good point, say so and adjust. 1-3 short sentences.";
+    }
+  }
+
+  // Generate this turn's message (with one patient rate-limit retry).
+  let saved = false;
+  for (let attempt = 0; attempt < 2 && !saved; attempt++) {
     try {
-      return await chatText({ system, user, kind: "chat", temperature });
+      const content = await chatText({
+        system: personaSystem(id),
+        user,
+        kind: "chat",
+        temperature: 0.85,
+      });
+      await insertMessage({
+        session_id: st.session_id, speaker: id,
+        content: clip(content, 1200) || "(no reply)",
+        reply_to: st.mode === "replies" ? st.reply_to : null,
+        kind: st.mode === "replies" ? "reply" : "opening",
+      });
+      saved = true;
     } catch (e) {
       const msg = String((e as Error).message ?? e);
       const isRate = /429|rate limit/i.test(msg);
-      if (!isRate || attempt >= 2) throw e;
-      await sleep(12_000 * (attempt + 1)); // 12s, then 24s
+      if (!isRate || attempt === 1) {
+        await insertMessage({
+          session_id: st.session_id, speaker: "system",
+          content: `${PERSONAS[id].name} couldn't speak just now (${clip(msg, 120)}).`,
+          reply_to: st.mode === "replies" ? st.reply_to : null,
+          kind: "system",
+        });
+        saved = true;
+      } else {
+        await sleep(20_000); // wait out the rate window, then one more try
+      }
     }
   }
+
+  // Advance the queue (heartbeat beats the stale-turn recovery).
+  const queue = st.queue.slice(1);
+  await writeState({
+    session_id: st.session_id,
+    mode: queue.length ? st.mode : "idle",
+    queue,
+    reply_to: queue.length ? st.reply_to : null,
+  });
+  return { done: queue.length === 0 };
 }
 
-async function speak(
-  session_id: string,
-  id: string,
-  user: string,
-  replyTo: number | null,
-  kind: "opening" | "reply",
-  temperature: number,
-): Promise<void> {
-  try {
-    const content = await chatWithRateRetry(personaSystem(id), user, temperature);
-    const text = clip(content, 1200);
-    await insertMessage({
-      session_id, speaker: id, content: text || "(no reply)",
-      reply_to: replyTo, kind,
-    });
-  } catch (e) {
-    await insertMessage({
-      session_id, speaker: "system",
-      content: `${PERSONAS[id].name} couldn't speak just now (${clip((e as Error).message, 120)}).`,
-      reply_to: replyTo, kind: "system",
-    });
+// Drive turns in a loop with pacing (used by the ops API "run" action).
+export async function driveDebateTurns(budgetMs = 240_000): Promise<{ done: boolean }> {
+  const start = Date.now();
+  for (;;) {
+    const { done } = await runDebateTurn();
+    if (done) return { done: true };
+    if (Date.now() - start > budgetMs) return { done: false };
+    await sleep(8_000); // pace the Gemini key (~5-7 req/min)
   }
 }
 
-// Opening round: each panelist speaks in order and reacts to what was already
-// said; the Master closes. Messages are inserted one by one so the UI shows
-// the debate unfolding live.
-export async function runOpeningDebate(): Promise<void> {
-  const st = await loadStateRow();
-  if (st.generating) return;
-
-  const { data: existing } = await supabaseAdmin
-    .from("debate_messages").select("speaker")
-    .eq("session_id", st.session_id)
-    .eq("meta->>kind", "opening");
-  const already = new Set((existing ?? []).map((m) => m.speaker));
-  const todo = SPEAKER_ORDER.filter((id) => !already.has(id));
-  if (!todo.length) return;
-
-  await setGenerating(st.session_id, true);
-  try {
-    const context = await buildDebateContext();
-    for (const id of todo) {
-      const { data: soFar } = await supabaseAdmin
-        .from("debate_messages")
-        .select("id, session_id, speaker, content, reply_to, meta, created_at")
-        .eq("session_id", st.session_id)
-        .order("id", { ascending: true }).limit(200);
-      const transcript = transcriptTail((soFar ?? []) as DebateMessage[]);
-      const isMaster = id === "master";
-      const user = `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript || "(the room is just opening — you speak first)"}\n\n` +
-        (isMaster
-          ? "It is your turn to close the opening round. React to the panel where you agree or disagree, then give your verdict-level take on today's picks."
-          : `It is your turn to speak. Give your opening take on today's picks${transcript ? ", reacting to what the panel just said" : ""}. 2-4 short sentences.`);
-      await speak(st.session_id, id, user, null, "opening", 0.85);
-      // Space out speakers — the Gemini key allows ~10 requests/minute.
-      await sleep(8000);
-    }
-  } finally {
-    await setGenerating(st.session_id, false);
-  }
-}
-
-// Reply wave: the user spoke. The six specialists answer in paced batches
-// (each inserts as it finishes), then the Master reads the room and responds last.
-export async function runDebateReplies(userMessage: DebateMessage): Promise<void> {
-  const st = await loadStateRow();
-  if (st.generating) return;
-
-  await setGenerating(st.session_id, true);
-  try {
-    const context = await buildDebateContext();
-
-    const { data: before } = await supabaseAdmin
-      .from("debate_messages")
-      .select("id, session_id, speaker, content, reply_to, meta, created_at")
-      .eq("session_id", st.session_id)
-      .order("id", { ascending: true }).limit(200);
-    const transcript = transcriptTail((before ?? []) as DebateMessage[]);
-
-    // Specialists answer in two paced batches of three (rate-limit friendly),
-    // each inserting as it finishes so the UI shows them appear live.
-    const specialists = SPEAKER_ORDER.filter((id) => id !== "master");
-    const replyUser =
-      `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript}\n\n` +
-      `THE USER JUST SAID:\n«${clip(userMessage.content, 800)}»\n\n` +
-      "Respond to the user directly — answer their doubt about the picks, or engage with their opinion. " +
-      "Use the real numbers (conviction, stop-loss, target) when defending a choice. " +
-      "If they made a good point, say so and adjust. 1-3 short sentences.";
-    for (let i = 0; i < specialists.length; i += 3) {
-      const batch = specialists.slice(i, i + 3);
-      await Promise.all(batch.map((id) =>
-        speak(st.session_id, id, replyUser, userMessage.id, "reply", 0.85),
-      ));
-      await sleep(8000);
-    }
-
-    // Master closes with the room in view.
-    const { data: after } = await supabaseAdmin
-      .from("debate_messages")
-      .select("id, session_id, speaker, content, reply_to, meta, created_at")
-      .eq("session_id", st.session_id)
-      .order("id", { ascending: true }).limit(200);
-    const room = transcriptTail((after ?? []) as DebateMessage[]);
-    await speak(
-      st.session_id, "master",
-      `DATA:\n${context}\n\nTHE ROOM (the user spoke and the panel answered):\n${room}\n\n` +
-      "Add the final-arbiter perspective: defend or revise today's picks in light of what the user raised, " +
-      "and end with one clear takeaway for them. 2-4 short sentences.",
-      userMessage.id, "reply", 0.8,
-    );
-  } finally {
-    await setGenerating(st.session_id, false);
-  }
-}
-
-export { insertMessage, setGenerating, loadStateRow };
+export { insertMessage, loadStateRow };

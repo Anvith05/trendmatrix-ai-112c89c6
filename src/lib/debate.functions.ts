@@ -2,19 +2,19 @@ import { createServerFn } from "@tanstack/react-start";
 import {
   getDebateState as getStateEngine,
   resetDebate as resetEngine,
-  runOpeningDebate,
-  runDebateReplies,
+  startOpening,
+  startReplies,
+  runDebateTurn as runTurnEngine,
   insertMessage,
 } from "./debate.server";
 import type { DebateState } from "./debate.server";
 
-// Snapshot of the live debate room (session id, generating flag, messages).
+// Snapshot of the live debate room (session, round state, messages).
 export const getDebateState = createServerFn({ method: "GET" })
   .handler(async (): Promise<DebateState> => getStateEngine());
 
-// Post an opinion / doubt into the room. Returns fast (the message is
-// persisted immediately); replies are generated separately so the UI can
-// poll the room and watch them appear live.
+// Post an opinion / doubt into the room and queue the panel's replies.
+// Fast — generation happens turn-by-turn via runDebateTurn.
 export const postDebateMessage = createServerFn({ method: "POST" })
   .inputValidator((d: { text: string }) => d)
   .handler(async ({ data }) => {
@@ -27,27 +27,21 @@ export const postDebateMessage = createServerFn({ method: "POST" })
       content: text,
       kind: "user",
     });
+    await startReplies(msg);
     return { id: msg.id, session_id: msg.session_id };
   });
 
-// Generate the panel's responses to the user's last message (slow: several
-// AI calls). Safe to fire right after postDebateMessage.
-export const generateDebateReplies = createServerFn({ method: "POST" })
-  .inputValidator((d: { messageId: number }) => d)
-  .handler(async ({ data }) => {
-    const st = await getStateEngine();
-    const msg = st.messages.find((m) => m.id === data.messageId);
-    if (!msg || msg.speaker !== "user") throw new Error("message not found");
-    await runDebateReplies(msg);
+// Queue the opening round (the panel speaks in order, Master closes).
+export const kickoffDebate = createServerFn({ method: "POST" })
+  .handler(async () => {
+    await startOpening();
     return { ok: true };
   });
 
-// Kick off the opening round (slow: the panel speaks one by one).
-export const kickoffDebate = createServerFn({ method: "POST" })
-  .handler(async () => {
-    await runOpeningDebate();
-    return { ok: true };
-  });
+// Generate ONE panelist message and advance the queue. The client drives
+// these in a loop while the round is running; each call is short and paced.
+export const runDebateTurn = createServerFn({ method: "POST" })
+  .handler(async (): Promise<{ done: boolean }> => runTurnEngine());
 
 // Start a fresh room. Old transcripts stay in the database, nothing is lost.
 export const resetDebate = createServerFn({ method: "POST" })

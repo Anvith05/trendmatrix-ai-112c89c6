@@ -14,7 +14,7 @@ import {
 import {
   getDebateState,
   postDebateMessage,
-  generateDebateReplies,
+  runDebateTurn,
   kickoffDebate,
   resetDebate,
 } from "@/lib/debate.functions";
@@ -241,7 +241,7 @@ function DebatePage() {
   // live room state
   const fetchState = useServerFn(getDebateState);
   const postFn = useServerFn(postDebateMessage);
-  const repliesFn = useServerFn(generateDebateReplies);
+  const turnFn = useServerFn(runDebateTurn);
   const kickoffFn = useServerFn(kickoffDebate);
   const resetFn = useServerFn(resetDebate);
 
@@ -251,6 +251,7 @@ function DebatePage() {
   const [sending, setSending] = useState(false);
   const [optimistic, setOptimistic] = useState<DebateMessage[]>([]);
   const kickedRef = useRef(false);
+  const loopRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // decision board (last scan deliberation)
@@ -261,7 +262,7 @@ function DebatePage() {
     try {
       const st = await fetchState();
       setMessages(st.messages ?? []);
-      setGenerating(!!st.generating);
+      setGenerating(st.mode !== "idle");
       return st;
     } catch {
       return null;
@@ -269,12 +270,38 @@ function DebatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Drive the debate one turn at a time until the round completes. Each turn
+  // is a short server call that generates one panelist message — paced for
+  // the AI key's rate limit and live for the room.
+  const driveTurns = useCallback(async () => {
+    if (loopRef.current) return;
+    loopRef.current = true;
+    try {
+      for (let i = 0; i < 30; i++) {
+        const r = await turnFn();
+        await refresh();
+        if (r?.done) break;
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    } catch {
+      // room state recovers on the next poll / turn
+    } finally {
+      loopRef.current = false;
+      refresh();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // initial load + polling (live updates while the panel speaks)
   useEffect(() => {
     refresh().then((st) => {
-      if (st && st.messages.length === 0 && !st.generating && !kickedRef.current) {
+      if (!st) return;
+      if (st.messages.length === 0 && st.mode === "idle" && !kickedRef.current) {
         kickedRef.current = true;
-        kickoffFn().catch(() => {}).finally(() => refresh());
+        kickoffFn().catch(() => {}).then(() => { refresh(); driveTurns(); });
+      } else if (st.mode !== "idle") {
+        // a round was already queued (e.g. reopened tab) — keep it moving
+        driveTurns();
       }
     });
     fetchDebate().then(setData).catch(() => setData(null));
@@ -305,12 +332,11 @@ function DebatePage() {
       created_at: new Date().toISOString(),
     }]);
     try {
-      const { id } = await postFn({ data: { text } });
+      await postFn({ data: { text } });
       await refresh();
       setOptimistic((prev) => prev.filter((m) => m.id !== tempId));
-      // generate the panel's responses (the poll loop shows them appear live)
-      setGenerating(true);
-      await repliesFn({ data: { messageId: id } });
+      // the panel's replies generate turn-by-turn (visible live in the room)
+      driveTurns();
     } catch {
       // leave the optimistic message visible so the user can copy/retry
     } finally {
@@ -324,6 +350,7 @@ function DebatePage() {
     try {
       await kickoffFn();
       await refresh();
+      driveTurns();
     } finally {
       setSending(false);
     }
