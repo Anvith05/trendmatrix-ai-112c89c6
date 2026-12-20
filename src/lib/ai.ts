@@ -194,13 +194,15 @@ export async function chatCompletions(body: ChatBody): Promise<any> {
 
   let res: Response | null = null;
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       res = await fetch(url, {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(90_000),
+        // Keep the worst case (2 attempts) short enough that a full
+        // deliberation (specialists + master) fits a 300s serverless budget.
+        signal: AbortSignal.timeout(60_000),
       });
     } catch (e) {
       lastErr = e; // network hiccup — retry

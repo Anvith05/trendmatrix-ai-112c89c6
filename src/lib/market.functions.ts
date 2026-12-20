@@ -367,6 +367,7 @@ export const runAgents = createServerFn({ method: "POST" })
         };
       });
 
+      await supabaseAdmin.from("rankings").delete().eq("run_id", run.id);
       for (let k = 0; k < rows.length; k += 500) {
         await supabaseAdmin.from("rankings").insert(rows.slice(k, k + 500));
       }
@@ -445,7 +446,7 @@ export const runAgents = createServerFn({ method: "POST" })
         })
         .filter(({ x }) => !activeSet.has(x.symbol) && x.breakout?.in_window && x.breakout.bars_since <= 25 && x.monthly_score >= 55)
         .sort((a, b) => b.quality - a.quality)
-        .slice(0, 10);
+        .slice(0, 8);
 
       let deliberation: any = null;
       let approvedMap = new Map<string, any>();
