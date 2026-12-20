@@ -59,7 +59,7 @@ export function Ticker() {
       <div className="flex w-max items-center animate-ticker py-2">
         <div className="flex shrink-0 items-center gap-2 pr-8 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
           <span className="h-1.5 w-1.5 rounded-full bg-success" />
-          Live scan{asOf ? ` · ${fmtClock(asOf)} IST` : ""}
+          Live scan · day %{asOf ? ` · ${fmtClock(asOf)} IST` : ""}
         </div>
         {row}
         {row}
