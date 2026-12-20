@@ -924,12 +924,6 @@ Make the entire website:
 
 - Optimized for AI workflows and large-scale Indian market scanning. 
 
-To persist uploads, run real-time NSE/BSE feeds and serve the vision + scoring pipelines, connect Lovable Cloud (auto-provisioned database, storage, and serverless functions) and we'll wire each agent to a Python microservice. and in sector heat map add a view option for every sector so that can see companies in basing list for each sector make sure data is live not showing past data chesk and solve and also in training section i should be able to save image one by one by leaving a note for ai for better understanding
-
-This project was built with [Lovable](https://lovable.dev).
-
-**Live app**: https://trendmatrix-ai.lovable.app
-
 ## Deploy on Vercel + Supabase (self-hosted)
 
 The app no longer depends on Lovable's cloud or its credit-metered AI gateway.
@@ -974,15 +968,9 @@ OpenAI-compatible provider — you pay the provider directly and only its own
 rate limits apply. Set **one** of `GEMINI_API_KEY` (Google AI Studio, has a
 free tier), `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `AI_API_KEY` +
 `AI_BASE_URL`. `LOVABLE_API_KEY` still works as a legacy fallback. Optional
-model overrides: `AI_MODEL`, `AI_REASONING_MODEL`, `AI_VISION_MODEL`.
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/f97a64e9-f022-4343-9cb3-f440af86fda4).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+model overrides: `AI_MODEL`, `AI_REASONING_MODEL`, `AI_VISION_MODEL`. Note:
+newer Google API keys block the 2.5 model generation — the defaults use
+`gemini-3.5-flash`, which works everywhere.
 
 ## Development
 
