@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { chatCompletions, resolveModel } from "./ai";
 
 const VISION_PROMPT = `You are a swing-trading chart analyst. The user uploaded a chart screenshot they consider an instructive example.
 Extract structured pattern features. Respond by calling extract_pattern.`;
@@ -7,9 +8,6 @@ Extract structured pattern features. Respond by calling extract_pattern.`;
 export const extractTrainingFeatures = createServerFn({ method: "POST" })
   .inputValidator((d: { id: string }) => d)
   .handler(async ({ data }) => {
-    const LOVABLE_API_KEY = process.env.LOVABLE_API_KEY;
-    if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY missing");
-
     const { data: row } = await supabaseAdmin.from("training_examples").select("*").eq("id", data.id).single();
     if (!row) throw new Error("not found");
     const { data: pub } = supabaseAdmin.storage.from("training-charts").getPublicUrl(row.image_path);
@@ -23,7 +21,7 @@ export const extractTrainingFeatures = createServerFn({ method: "POST" })
     ].filter(Boolean).join("\n");
 
     const body = {
-      model: "google/gemini-3-flash-preview",
+      model: resolveModel("vision"),
       messages: [
         { role: "system", content: VISION_PROMPT },
         { role: "user", content: [
@@ -52,16 +50,7 @@ export const extractTrainingFeatures = createServerFn({ method: "POST" })
       tool_choice: { type: "function", function: { name: "extract_pattern" } },
     };
 
-    const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${LOVABLE_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const t = await res.text();
-      throw new Error(`AI gateway ${res.status}: ${t.slice(0, 200)}`);
-    }
-    const json: any = await res.json();
+    const json: any = await chatCompletions(body);
     const call = json.choices?.[0]?.message?.tool_calls?.[0];
     const args = call ? JSON.parse(call.function.arguments) : null;
     if (!args) throw new Error("No tool call from model");

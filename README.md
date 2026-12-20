@@ -930,6 +930,52 @@ This project was built with [Lovable](https://lovable.dev).
 
 **Live app**: https://trendmatrix-ai.lovable.app
 
+## Deploy on Vercel + Supabase (self-hosted)
+
+The app no longer depends on Lovable's cloud or its credit-metered AI gateway.
+It runs anywhere Node-compatible serverless output is supported — Vercel is the
+tested target.
+
+**Production (live)**: https://trendmatrix-ai.vercel.app
+
+1. **Supabase** — create a project (or reuse one), then run every file in
+   `supabase/migrations/` in order (SQL editor or `supabase db push`). This
+   creates the schema, seeds the 56-stock NSE universe and installs the
+   `trendmatrix_schedule_cron(...)` background-job helper.
+2. **Vercel** — import the GitHub repo. Build command `npm run build`
+   (already in `package.json`; it emits `.vercel/output` via the Nitro
+   `vercel` preset and bumps function max duration to 300s).
+3. **Environment variables** — copy `.env.example` and fill in the values in
+   Vercel's project settings (Settings → Environment Variables). At minimum:
+   `SUPABASE_URL`, `VITE_SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
+   `VITE_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
+   one AI key (`GEMINI_API_KEY` recommended), and `CRON_SECRET`.
+   After changing env vars, redeploy so the client bundle is rebuilt.
+4. **Background scans (site can be closed)** — in the Supabase SQL editor:
+
+   ```sql
+   select public.trendmatrix_schedule_cron(
+     'trendmatrix-agent-scan', '45 3,10 * * 1-5',        -- 09:15 & 15:45 IST
+     'https://YOUR-APP.vercel.app/api/public/run-agents', 'YOUR_CRON_SECRET');
+   select public.trendmatrix_schedule_cron(
+     'trendmatrix-risk-scan', '*/30 * * * *',
+     'https://YOUR-APP.vercel.app/api/public/run-risk-scan', 'YOUR_CRON_SECRET');
+   ```
+
+   These run on Supabase's scheduler (`pg_cron` + `pg_net`), so the AI agents
+   keep scanning and the macro radar stays fresh even when nobody has the
+   website open. The first argument is the job name (re-running the function
+   reschedules), the second is standard cron syntax in **UTC**.
+
+### AI providers (fixes the credit-limit problem)
+
+All AI features go through `src/lib/ai.ts`, which works with any
+OpenAI-compatible provider — you pay the provider directly and only its own
+rate limits apply. Set **one** of `GEMINI_API_KEY` (Google AI Studio, has a
+free tier), `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `AI_API_KEY` +
+`AI_BASE_URL`. `LOVABLE_API_KEY` still works as a legacy fallback. Optional
+model overrides: `AI_MODEL`, `AI_REASONING_MODEL`, `AI_VISION_MODEL`.
+
 ## Build with Lovable
 
 Continue developing this project in the [Lovable editor](https://lovable.dev/projects/f97a64e9-f022-4343-9cb3-f440af86fda4).

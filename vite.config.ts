@@ -12,4 +12,12 @@ export default defineConfig({
   tanstackStart: {
     server: { entry: "server" },
   },
+  // Deployment target auto-detection:
+  //   - On Vercel (VERCEL env set, or NITRO_PRESET=vercel) -> Nitro "vercel" preset
+  //     (.vercel/output, picked up by Vercel's Build Output API).
+  //   - Lovable builds pin their own preset internally and ignore this.
+  //   - Anything else falls back to the Cloudflare module preset (wrangler.jsonc).
+  nitro: {
+    preset: process.env.NITRO_PRESET || (process.env.VERCEL ? "vercel" : undefined),
+  },
 });

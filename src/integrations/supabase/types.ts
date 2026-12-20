@@ -44,6 +44,7 @@ export type Database = {
       }
       agent_runs: {
         Row: {
+          cursor: number
           error: string | null
           finished_at: string | null
           id: string
@@ -55,6 +56,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          cursor?: number
           error?: string | null
           finished_at?: string | null
           id?: string
@@ -65,6 +67,7 @@ export type Database = {
           status?: string
         }
         Update: {
+          cursor?: number
           error?: string | null
           finished_at?: string | null
           id?: string
@@ -459,6 +462,31 @@ export type Database = {
           risk_score?: number
           source?: string
           summary?: string
+        }
+        Relationships: []
+      }
+      scan_staging: {
+        Row: {
+          created_at: string
+          id: string
+          payload: Json
+          run_id: string
+          symbol: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          payload: Json
+          run_id: string
+          symbol: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          payload?: Json
+          run_id?: string
+          symbol?: string
         }
         Relationships: []
       }

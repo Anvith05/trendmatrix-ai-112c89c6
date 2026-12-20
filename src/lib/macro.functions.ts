@@ -62,29 +62,49 @@ export const getMacroRegime = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: c } = await supabaseAdmin.from("price_cache").select("payload, updated_at").eq("symbol", CACHE_KEY).maybeSingle();
     if (c && !data.force && Date.now() - new Date(c.updated_at).getTime() < TTL_MS) return c.payload as unknown as MacroReport;
-    const report = await build();
-    await supabaseAdmin.from("price_cache").upsert({ symbol: CACHE_KEY, payload: report as any, updated_at: report.updated_at });
-    return report;
+    return refreshMacroCaches();
   });
 
-// ---- Live universe scan (cached 30 min) shared by Crash Shopping + Undervalued Rebounds ----
+// Force-refresh the macro regime cache. Used by the dashboard and by the
+// background risk-scan cron so the radar stays fresh even when nobody is
+// on the site.
+export async function refreshMacroCaches(): Promise<MacroReport> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const report = await build();
+  await supabaseAdmin.from("price_cache").upsert({ symbol: CACHE_KEY, payload: report as any, updated_at: report.updated_at });
+  return report;
+}
+
+// Ensure the shared universe scan cache is fresh (refreshes at most every 3h).
+// Used by the background risk-scan cron so the dashboard stays live even when
+// nobody is on the site, without hammering the Yahoo API.
+export async function refreshUniverseScan(): Promise<void> {
+  await scanUniverse(false);
+}
+
+// ---- Live universe scan (cached 3h) shared by Crash Shopping + Undervalued Rebounds ----
 type ScanRow = { symbol: string; name: string; sector: string; ltp: number; hi: number; drawdown: number;
   ret20: number; above20: boolean; above50: boolean; turnoverCr: number; fallAbs?: number | null; kind?: string; fallDayAvg: number | null; reboundAvg: number | null; ret1y: number };
 
 const SCAN_KEY = "__UNIVERSE_SCAN_V2__";
-async function scanUniverse(): Promise<ScanRow[]> {
+const SCAN_TTL_MS = 3 * 60 * 60 * 1000; // full-universe scans are heavy — refresh at most every 3h
+async function scanUniverse(force = false): Promise<ScanRow[]> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: c } = await supabaseAdmin.from("price_cache").select("payload, updated_at").eq("symbol", SCAN_KEY).maybeSingle();
-  if (c && Date.now() - new Date(c.updated_at).getTime() < TTL_MS) return c.payload as unknown as ScanRow[];
+  if (c && !force && Date.now() - new Date(c.updated_at).getTime() < SCAN_TTL_MS) return c.payload as unknown as ScanRow[];
   const { fetchYahooChart } = await import("./yahoo.server");
+  const { mapLimit } = await import("./concurrency");
   const { data: uni } = await supabaseAdmin.from("stock_universe").select("symbol, yahoo_symbol, name, sector, kind").eq("active", true);
   const nifty = await fetchYahooChart("^NSEI", "1y", "1d").catch(() => null);
   const nRet = new Map<number, number>();
   (nifty?.candles ?? []).forEach((k, i, a) => { if (i) nRet.set(Math.floor(k.t / 86400), (k.c - a[i - 1].c) / a[i - 1].c * 100); });
   const rows: ScanRow[] = [];
-  await Promise.all((uni ?? []).map(async (u) => {
+  const fetched = await mapLimit(uni ?? [], 12, async (u) => {
     const q = await fetchYahooChart(u.yahoo_symbol, "1y", "1d").catch(() => null);
-    const k = q?.candles ?? []; if (k.length < 120) return;
+    return { u, q };
+  });
+  for (const { u, q } of fetched) {
+    const k = q?.candles ?? []; if (k.length < 120) continue;
     const cl = k.map((x) => x.c); const ltp = cl[cl.length - 1];
     const hi = Math.max(...k.map((x) => x.h));
     const sma = (n: number) => cl.slice(-n).reduce((a, b) => a + b, 0) / n;
@@ -98,7 +118,7 @@ async function scanUniverse(): Promise<ScanRow[]> {
     rows.push({ symbol: u.symbol, name: u.name, sector: u.sector, ltp, hi, drawdown: (ltp - hi) / hi * 100,
       ret20: (ltp - cl[cl.length - 21]) / cl[cl.length - 21] * 100, above20: ltp > sma(20), above50: ltp > sma(50),
       turnoverCr: turnover, fallAbs: avg(fa), kind: u.kind, fallDayAvg: avg(fall), reboundAvg: avg(reb), ret1y: (ltp - cl[0]) / cl[0] * 100 });
-  }));
+  }
   await supabaseAdmin.from("price_cache").upsert({ symbol: SCAN_KEY, payload: rows as any, updated_at: new Date().toISOString() });
   return rows;
 }
