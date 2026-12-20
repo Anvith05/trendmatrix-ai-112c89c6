@@ -94,7 +94,11 @@ async function scanUniverse(force = false): Promise<ScanRow[]> {
   if (c && !force && Date.now() - new Date(c.updated_at).getTime() < SCAN_TTL_MS) return c.payload as unknown as ScanRow[];
   const { fetchYahooChart } = await import("./yahoo.server");
   const { mapLimit } = await import("./concurrency");
-  const { data: uni } = await supabaseAdmin.from("stock_universe").select("symbol, yahoo_symbol, name, sector, kind").eq("active", true);
+  const { selectAllPages } = await import("./sb-page");
+  const uni = await selectAllPages<any>((from, to) =>
+    supabaseAdmin.from("stock_universe").select("symbol, yahoo_symbol, name, sector, kind")
+      .eq("active", true).order("symbol", { ascending: true }).range(from, to),
+  );
   const nifty = await fetchYahooChart("^NSEI", "1y", "1d").catch(() => null);
   const nRet = new Map<number, number>();
   (nifty?.candles ?? []).forEach((k, i, a) => { if (i) nRet.set(Math.floor(k.t / 86400), (k.c - a[i - 1].c) / a[i - 1].c * 100); });

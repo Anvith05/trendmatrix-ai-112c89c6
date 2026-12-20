@@ -48,7 +48,11 @@ const PROVIDER_DEFAULTS: Record<Provider, { chat: string; reasoning: string; vis
   openrouter: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
   custom: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
   lovable: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
-  gemini: { chat: "gemini-2.5-flash", reasoning: "gemini-2.5-pro", vision: "gemini-2.5-flash" },
+  // Gemini model IDs for Google's OpenAI-compatible endpoint. NOTE: Google
+  // blocks the 2.5 generation for newer API keys ("no longer available to new
+  // users") — both gemini-2.5-pro and gemini-2.5-flash 404 — so the 3.5
+  // generation is the safe default. Override with AI_MODEL / AI_REASONING_MODEL.
+  gemini: { chat: "gemini-3.5-flash", reasoning: "gemini-3.5-flash", vision: "gemini-3.5-flash" },
   openai: { chat: "gpt-4o-mini", reasoning: "gpt-4o", vision: "gpt-4o-mini" },
 };
 
@@ -88,7 +92,7 @@ function resolveConfig(): AiConfig | null {
     normalize = stripProviderPrefix;
   } else if (lovableKey) {
     provider = "lovable";
-    baseUrl = "https://ai.gateway.lovable.dev/v1";
+    baseUrl = "https://ai-gateway.lovable.dev";
     apiKey = lovableKey;
     normalize = (m) => m;
   } else {
@@ -177,18 +181,56 @@ export async function chatCompletions(body: ChatBody): Promise<any> {
     Authorization: `Bearer ${cfg.apiKey}`,
     "Content-Type": "application/json",
   };
-  if (cfg.provider === "lovable") headers["Lovable-API-Key"] = cfg.apiKey;
+  if (cfg.provider === "lovable") {
+    headers["Lovable-API-Key"] = cfg.apiKey;
+    headers["x-lovable-key"] = cfg.apiKey;
+  }
 
-  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-  });
+  // The Lovable gateway exposes /chat/completions/v1 (suffix, not prefix).
+  const url =
+    cfg.provider === "lovable"
+      ? `${cfg.baseUrl}/chat/completions/v1`
+      : `${cfg.baseUrl}/chat/completions`;
+
+  let res: Response | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        // Keep the worst case (2 attempts) short enough that a full
+        // deliberation (specialists + master) fits a 300s serverless budget.
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (e) {
+      lastErr = e; // network hiccup — retry
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      continue;
+    }
+    if (res.status === 429 || res.status === 502 || res.status === 503) {
+      await res.text().catch(() => "");
+      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      continue;
+    }
+    break;
+  }
+  if (!res) throw new AIError(500, `AI gateway unreachable: ${String((lastErr as Error)?.message ?? lastErr)}`);
   if (!res.ok) {
     const t = await res.text().catch(() => "");
     throw mapHttpError(res.status, t);
   }
   return res.json();
+}
+
+/** Gemini can return `content` as a string or as an array of typed parts. */
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((p: any) => (typeof p === "string" ? p : (p?.text ?? p?.content ?? ""))).join("");
+  }
+  return content == null ? "" : String(content);
 }
 
 /** Plain-text completion helper. */
@@ -209,7 +251,7 @@ export async function chatText(opts: {
     messages,
     ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
   });
-  return json?.choices?.[0]?.message?.content ?? "";
+  return contentText(json?.choices?.[0]?.message?.content);
 }
 
 function extractJsonObject(text: string): unknown {
@@ -237,6 +279,7 @@ export async function chatJSON<T>(opts: {
     { role: "system", content: opts.system },
     { role: "user", content: opts.user },
   ];
+  const failures: string[] = [];
 
   // 1) Strict json_schema
   try {
@@ -248,11 +291,12 @@ export async function chatJSON<T>(opts: {
         json_schema: { name: opts.schemaName, strict: true, schema: opts.schema },
       },
     });
-    const content = json?.choices?.[0]?.message?.content;
+    const content = contentText(json?.choices?.[0]?.message?.content);
     if (content) return JSON.parse(content) as T;
     throw new AIError(500, `${opts.schemaName}: empty response`);
   } catch (e) {
     if (e instanceof AIError && e.status >= 500 && e.status !== 500) throw e;
+    failures.push(`json_schema: ${String((e as Error)?.message ?? e)}`);
     // fall through to json_object
   }
 
@@ -266,18 +310,24 @@ export async function chatJSON<T>(opts: {
       ],
       response_format: { type: "json_object" },
     });
-    const content = json?.choices?.[0]?.message?.content;
+    const content = contentText(json?.choices?.[0]?.message?.content);
     if (content) return JSON.parse(content) as T;
   } catch (e) {
     if (e instanceof AIError && e.status >= 500 && e.status !== 500) throw e;
+    failures.push(`json_object: ${String((e as Error)?.message ?? e)}`);
   }
 
   // 3) Plain text + JSON extraction
-  const text = await chatText({
-    system: `${opts.system}\n\nRespond ONLY with a JSON object matching this JSON schema (no markdown, no commentary):\n${JSON.stringify(opts.schema)}`,
-    user: opts.user,
-    model,
-    kind: opts.kind ?? "reasoning",
-  });
-  return extractJsonObject(text) as T;
+  try {
+    const text = await chatText({
+      system: `${opts.system}\n\nRespond ONLY with a JSON object matching this JSON schema (no markdown, no commentary):\n${JSON.stringify(opts.schema)}`,
+      user: opts.user,
+      model,
+      kind: opts.kind ?? "reasoning",
+    });
+    return extractJsonObject(text) as T;
+  } catch (e) {
+    failures.push(`text: ${String((e as Error)?.message ?? e)}`);
+    throw new AIError(500, `${opts.schemaName} failed — ${failures.join(" | ").slice(0, 500)}`);
+  }
 }
