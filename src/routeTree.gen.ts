@@ -20,6 +20,7 @@ import { Route as ResearchRouteImport } from './routes/research'
 import { Route as TrainingRouteImport } from './routes/training'
 import { Route as SectorsIndexRouteImport } from './routes/sectors.index'
 import { Route as SectorsSectorIdRouteImport } from './routes/sectors.$sectorId'
+import { Route as ApiPublicDebateRouteImport } from './routes/api/public/debate'
 import { Route as ApiPublicRunAgentsRouteImport } from './routes/api/public/run-agents'
 import { Route as ApiPublicRunRiskScanRouteImport } from './routes/api/public/run-risk-scan'
 
@@ -78,6 +79,11 @@ const SectorsSectorIdRoute = SectorsSectorIdRouteImport.update({
   path: '/sectors/$sectorId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicDebateRoute = ApiPublicDebateRouteImport.update({
+  id: '/api/public/debate',
+  path: '/api/public/debate',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicRunAgentsRoute = ApiPublicRunAgentsRouteImport.update({
   id: '/api/public/run-agents',
   path: '/api/public/run-agents',
@@ -101,6 +107,7 @@ export interface FileRoutesByFullPath {
   '/training': typeof TrainingRoute
   '/sectors/$sectorId': typeof SectorsSectorIdRoute
   '/sectors/': typeof SectorsIndexRoute
+  '/api/public/debate': typeof ApiPublicDebateRoute
   '/api/public/run-agents': typeof ApiPublicRunAgentsRoute
   '/api/public/run-risk-scan': typeof ApiPublicRunRiskScanRoute
 }
@@ -116,6 +123,7 @@ export interface FileRoutesByTo {
   '/training': typeof TrainingRoute
   '/sectors/$sectorId': typeof SectorsSectorIdRoute
   '/sectors': typeof SectorsIndexRoute
+  '/api/public/debate': typeof ApiPublicDebateRoute
   '/api/public/run-agents': typeof ApiPublicRunAgentsRoute
   '/api/public/run-risk-scan': typeof ApiPublicRunRiskScanRoute
 }
@@ -132,6 +140,7 @@ export interface FileRoutesById {
   '/training': typeof TrainingRoute
   '/sectors/$sectorId': typeof SectorsSectorIdRoute
   '/sectors/': typeof SectorsIndexRoute
+  '/api/public/debate': typeof ApiPublicDebateRoute
   '/api/public/run-agents': typeof ApiPublicRunAgentsRoute
   '/api/public/run-risk-scan': typeof ApiPublicRunRiskScanRoute
 }
@@ -149,6 +158,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/sectors/$sectorId'
     | '/sectors/'
+    | '/api/public/debate'
     | '/api/public/run-agents'
     | '/api/public/run-risk-scan'
   fileRoutesByTo: FileRoutesByTo
@@ -164,6 +174,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/sectors/$sectorId'
     | '/sectors'
+    | '/api/public/debate'
     | '/api/public/run-agents'
     | '/api/public/run-risk-scan'
   id:
@@ -179,6 +190,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/sectors/$sectorId'
     | '/sectors/'
+    | '/api/public/debate'
     | '/api/public/run-agents'
     | '/api/public/run-risk-scan'
   fileRoutesById: FileRoutesById
@@ -195,6 +207,7 @@ export interface RootRouteChildren {
   TrainingRoute: typeof TrainingRoute
   SectorsSectorIdRoute: typeof SectorsSectorIdRoute
   SectorsIndexRoute: typeof SectorsIndexRoute
+  ApiPublicDebateRoute: typeof ApiPublicDebateRoute
   ApiPublicRunAgentsRoute: typeof ApiPublicRunAgentsRoute
   ApiPublicRunRiskScanRoute: typeof ApiPublicRunRiskScanRoute
 }
@@ -278,6 +291,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SectorsSectorIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/debate': {
+      id: '/api/public/debate'
+      path: '/api/public/debate'
+      fullPath: '/api/public/debate'
+      preLoaderRoute: typeof ApiPublicDebateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/run-agents': {
       id: '/api/public/run-agents'
       path: '/api/public/run-agents'
@@ -307,6 +327,7 @@ const rootRouteChildren: RootRouteChildren = {
   TrainingRoute: TrainingRoute,
   SectorsSectorIdRoute: SectorsSectorIdRoute,
   SectorsIndexRoute: SectorsIndexRoute,
+  ApiPublicDebateRoute: ApiPublicDebateRoute,
   ApiPublicRunAgentsRoute: ApiPublicRunAgentsRoute,
   ApiPublicRunRiskScanRoute: ApiPublicRunRiskScanRoute,
 }
