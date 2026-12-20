@@ -205,7 +205,7 @@ type SimTrade = {
   pattern: string; base_range_pct: number; target_hit: boolean;
 };
 
-const day = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
+const day = (t: number) => new Date(t).toISOString().slice(0, 10); // Candle.t is ms
 
 function smaAt(closes: number[], endIdx: number, period: number): number | null {
   if (endIdx + 1 < period) return null;
@@ -411,7 +411,7 @@ export async function executeBacktest(spec: StrategySpecT, description?: string)
   const results = await mapLimit(universe, 6, async (s) => {
     const quote = await fetchYahooChart(s.yahoo_symbol, "max", "1wk");
     if (!quote?.candles?.length) return [] as SimTrade[];
-    const candles = quote.candles.filter((c) => c.t * 1000 >= fromMs);
+    const candles = quote.candles.filter((c) => c.t >= fromMs);
     if (candles.length < spec.entry.baseBars + 15) return [] as SimTrade[];
     return simulateSymbol(candles, spec, { symbol: s.symbol, name: s.name, sector: s.sector }, fromMs);
   });
