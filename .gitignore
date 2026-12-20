@@ -7,7 +7,8 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
+# Dependencies & builds
+node_modules/
 dist
 dist-ssr
 .output
@@ -16,9 +17,15 @@ dist-ssr
 .nitro
 *.local
 
+# Deployment output
+.vercel/
+
 # Wrangler / Cloudflare
 .wrangler/
 .dev.vars
+
+# Local secrets
+.secrets/
 
 # Editor directories and files
 .vscode/*

@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Lock, ShieldCheck } from "lucide-react";
 
-const PIN = "9912510781";
+// Access PIN for coaching/agent chat areas. Override with VITE_APP_PIN.
+const PIN = (import.meta.env.VITE_APP_PIN as string | undefined) || "9912510781";
 
 // Chat unlock is per page-load only (never persisted) so a random visitor
 // always has to enter the PIN before coaching an agent.

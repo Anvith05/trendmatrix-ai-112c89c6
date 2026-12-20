@@ -62,20 +62,33 @@ export const getMacroRegime = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: c } = await supabaseAdmin.from("price_cache").select("payload, updated_at").eq("symbol", CACHE_KEY).maybeSingle();
     if (c && !data.force && Date.now() - new Date(c.updated_at).getTime() < TTL_MS) return c.payload as unknown as MacroReport;
-    const report = await build();
-    await supabaseAdmin.from("price_cache").upsert({ symbol: CACHE_KEY, payload: report as any, updated_at: report.updated_at });
-    return report;
+    return refreshMacroCaches();
   });
+
+// Force-refresh the macro regime cache. Used by the dashboard and by the
+// background risk-scan cron so the radar stays fresh even when nobody is
+// on the site.
+export async function refreshMacroCaches(): Promise<MacroReport> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const report = await build();
+  await supabaseAdmin.from("price_cache").upsert({ symbol: CACHE_KEY, payload: report as any, updated_at: report.updated_at });
+  return report;
+}
+
+// Force-refresh the shared universe scan cache (crash watchlist / rebounds).
+export async function refreshUniverseScan(): Promise<void> {
+  await scanUniverse(true);
+}
 
 // ---- Live universe scan (cached 30 min) shared by Crash Shopping + Undervalued Rebounds ----
 type ScanRow = { symbol: string; name: string; sector: string; ltp: number; hi: number; drawdown: number;
   ret20: number; above20: boolean; above50: boolean; turnoverCr: number; fallAbs?: number | null; kind?: string; fallDayAvg: number | null; reboundAvg: number | null; ret1y: number };
 
 const SCAN_KEY = "__UNIVERSE_SCAN_V2__";
-async function scanUniverse(): Promise<ScanRow[]> {
+async function scanUniverse(force = false): Promise<ScanRow[]> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: c } = await supabaseAdmin.from("price_cache").select("payload, updated_at").eq("symbol", SCAN_KEY).maybeSingle();
-  if (c && Date.now() - new Date(c.updated_at).getTime() < TTL_MS) return c.payload as unknown as ScanRow[];
+  if (c && !force && Date.now() - new Date(c.updated_at).getTime() < TTL_MS) return c.payload as unknown as ScanRow[];
   const { fetchYahooChart } = await import("./yahoo.server");
   const { data: uni } = await supabaseAdmin.from("stock_universe").select("symbol, yahoo_symbol, name, sector, kind").eq("active", true);
   const nifty = await fetchYahooChart("^NSEI", "1y", "1d").catch(() => null);

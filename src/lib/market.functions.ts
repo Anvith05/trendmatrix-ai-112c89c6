@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { fetchYahooChart, recommendationQuoteSnapshot } from "./yahoo.server";
+import { chatCompletions } from "./ai";
 import {
   combine, detectBreakout, scoreFundamental, scoreMacro, scoreMonthly, scoreRS, scoreVolume, scoreWeekly,
   TOP_PICK_SWING_THRESHOLD,
@@ -564,9 +565,6 @@ export const getAgentChat = createServerFn({ method: "GET" })
 export const sendAgentChat = createServerFn({ method: "POST" })
   .inputValidator((d: { agent: string; message: string }) => d)
   .handler(async ({ data }) => {
-    const LOVABLE_API_KEY = process.env.LOVABLE_API_KEY;
-    if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY missing");
-
     await supabaseAdmin.from("agent_feedback").insert({
       agent: data.agent, role: "user", message: data.message,
     });
@@ -603,16 +601,7 @@ RULE: <one-line rule the scoring engine should remember>`;
         .map((h) => ({ role: h.role, content: h.message })),
     ];
 
-    const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${LOVABLE_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "google/gemini-2.5-flash", messages }),
-    });
-    if (!res.ok) {
-      const t = await res.text();
-      throw new Error(`AI gateway ${res.status}: ${t.slice(0, 200)}`);
-    }
-    const json: any = await res.json();
+    const json: any = await chatCompletions({ messages });
     const reply: string = json.choices?.[0]?.message?.content ?? "(no reply)";
 
     await supabaseAdmin.from("agent_feedback").insert({
@@ -1108,9 +1097,6 @@ export const getJournalChat = createServerFn({ method: "GET" }).handler(async ()
 export const sendJournalChat = createServerFn({ method: "POST" })
   .inputValidator((d: { message: string }) => d)
   .handler(async ({ data }) => {
-    const LOVABLE_API_KEY = process.env.LOVABLE_API_KEY;
-    if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY missing");
-
     await supabaseAdmin.from("agent_feedback").insert({
       agent: "journal_analyst", role: "user", message: data.message,
     });
@@ -1120,7 +1106,7 @@ export const sendJournalChat = createServerFn({ method: "POST" })
       supabaseAdmin.from("journal_entries").select("*").order("suggested_at", { ascending: false }).limit(300),
       supabaseAdmin.from("recommendations").select("*").order("recommended_at", { ascending: false }).limit(60),
       supabaseAdmin.from("agent_runs").select("*").eq("status", "success").order("finished_at", { ascending: false }).limit(1).maybeSingle(),
-      supabaseAdmin.from("training_examples").select("symbol, label, tags, quality, notes").order("created_at", { ascending: false }).limit(60),
+      supabaseAdmin.from("training_examples").select("symbol, label, tags, note").order("created_at", { ascending: false }).limit(60),
       supabaseAdmin.from("agent_feedback").select("agent, message").eq("role", "rule").order("created_at", { ascending: false }).limit(40),
     ]);
 
@@ -1207,18 +1193,7 @@ ${JSON.stringify(context)}`;
         .map((h) => ({ role: h.role, content: h.message })),
     ];
 
-    const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${LOVABLE_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "google/gemini-2.5-flash", messages }),
-    });
-    if (!res.ok) {
-      const t = await res.text();
-      if (res.status === 429) throw new Error("Rate limit reached, please retry in a moment.");
-      if (res.status === 402) throw new Error("AI credits exhausted. Add credits to continue.");
-      throw new Error(`AI gateway ${res.status}: ${t.slice(0, 200)}`);
-    }
-    const json: any = await res.json();
+    const json: any = await chatCompletions({ messages });
     const reply: string = json.choices?.[0]?.message?.content ?? "(no reply)";
     await supabaseAdmin.from("agent_feedback").insert({
       agent: "journal_analyst", role: "assistant", message: reply,
@@ -1422,8 +1397,6 @@ export const getOutcomeLearning = createServerFn({ method: "GET" }).handler(asyn
 // logic — and extract what winners had in common. Lessons are stored as agent
 // rules so every later scan can consult them.
 export const analyzeOutcomes = createServerFn({ method: "POST" }).handler(async () => {
-  const LOVABLE_API_KEY = process.env.LOVABLE_API_KEY;
-  if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY missing");
   const { stats, losers, winners } = await computeOutcomeStats();
   if (!losers.length && !winners.length) {
     return { verdicts: [], lessons: [], stats, note: "No graded trades yet." };
@@ -1447,7 +1420,7 @@ export const analyzeOutcomes = createServerFn({ method: "POST" }).handler(async 
   };
 
   const body = {
-    model: "google/gemini-2.5-flash",
+    model: undefined,
     messages: [
       { role: "system", content: "You are the post-mortem agent of an Indian swing-trading system. For every failing trade decide honestly whether it was a GENUINE setup that just did not work (market/sector drift, no edge broken) or a MISTAKE in the selection logic (chased extended price, weak volume, thin base, wrong sector timing, low score band). Then extract what the winners had in common. Only output what the supplied data supports. Respond by calling post_mortem." },
       { role: "user", content: JSON.stringify(payload) },
@@ -1483,18 +1456,7 @@ export const analyzeOutcomes = createServerFn({ method: "POST" }).handler(async 
     tool_choice: { type: "function", function: { name: "post_mortem" } },
   };
 
-  const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${LOVABLE_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    if (res.status === 429) throw new Error("Rate limit reached, please retry in a moment.");
-    if (res.status === 402) throw new Error("AI credits exhausted. Add credits to continue.");
-    throw new Error(`AI gateway ${res.status}: ${t.slice(0, 200)}`);
-  }
-  const json: any = await res.json();
+  const json: any = await chatCompletions(body);
   const call = json.choices?.[0]?.message?.tool_calls?.[0];
   const out = call ? JSON.parse(call.function.arguments) : null;
   if (!out) throw new Error("No analysis returned");

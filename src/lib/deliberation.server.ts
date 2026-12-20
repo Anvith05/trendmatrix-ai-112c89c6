@@ -1,64 +1,23 @@
 // Agentic deliberation layer. Real LLM agents review the quantitative
 // shortlist, each from its own specialty, then a Master agent reads all
 // their opinions + user rules + journal lessons and makes the final call.
-// Server-only.
+// Server-only. Uses the provider-agnostic client in ./ai (Gemini / OpenAI /
+// OpenRouter / Lovable — decided by env, no workspace credits required).
 
-const GATEWAY = "https://ai.gateway.lovable.dev/v1/responses";
-const MODEL = "openai/gpt-6-astra";
+import { AIError, chatJSON, reasoningModelName } from "./ai";
 
-export class AgentGatewayError extends Error {
-  constructor(public status: number, msg: string) { super(msg); }
-}
+// Kept for backward compatibility with existing call sites.
+export class AgentGatewayError extends AIError {}
 
-// Streams a Responses call and returns the parsed JSON object.
+// Structured-JSON agent call on the configured reasoning model.
 export async function callAgentJSON<T>(system: string, user: string, schema: Record<string, unknown>, name: string): Promise<T> {
-  const key = process.env.LOVABLE_API_KEY;
-  if (!key) throw new AgentGatewayError(401, "LOVABLE_API_KEY missing");
-  const res = await fetch(GATEWAY, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Lovable-API-Key": key, "X-Lovable-AIG-SDK": "fetch" },
-    body: JSON.stringify({
-      model: MODEL,
-      instructions: system,
-      input: [{ role: "user", content: user }],
-      stream: true,
-      store: false,
-      reasoning: { effort: "low" },
-      text: { format: { type: "json_schema", name, strict: true, schema } },
-    }),
-  });
-  if (!res.ok || !res.body) {
-    const t = await res.text().catch(() => "");
-    throw new AgentGatewayError(res.status, `AI gateway ${res.status}: ${t.slice(0, 300)}`);
+  try {
+    return await chatJSON<T>({ system, user, schema, schemaName: name, kind: "reasoning" });
+  } catch (e) {
+    if (e instanceof AgentGatewayError) throw e;
+    if (e instanceof AIError) throw new AgentGatewayError(e.status, e.message);
+    throw new AgentGatewayError(500, `${name}: ${String((e as Error)?.message ?? e)}`);
   }
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "";
-  let out = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const ev = JSON.parse(payload);
-        if (ev.type === "response.output_text.delta") out += ev.delta ?? "";
-        if (ev.type === "error" || ev.type === "response.failed") {
-          throw new AgentGatewayError(500, JSON.stringify(ev).slice(0, 300));
-        }
-      } catch (e) {
-        if (e instanceof AgentGatewayError) throw e;
-      }
-    }
-  }
-  if (!out.trim()) throw new AgentGatewayError(500, `${name}: empty response`);
-  return JSON.parse(out) as T;
 }
 
 export type Candidate = {
@@ -218,5 +177,5 @@ Reconcile disagreements between agents. Approve AT MOST ${input.maxPicks} candid
     .sort((a, b) => b.conviction - a.conviction)
     .slice(0, input.maxPicks);
 
-  return { specialists, master: { summary: master.summary, decisions }, approved, model: MODEL };
+  return { specialists, master: { summary: master.summary, decisions }, approved, model: reasoningModelName() };
 }
