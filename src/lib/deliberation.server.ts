@@ -166,7 +166,7 @@ JOURNAL LESSONS (learn from losers, repeat what made winners):\n${input.journalL
 SPECIALIST SUMMARIES:\n${Object.entries(specialists).map(([id, s]) => `${id}: ${s.error ? "unavailable" : s.summary}`).join("\n")}
 DEBATE BOARD:\n${JSON.stringify(board)}
 
-Reconcile disagreements between agents. Approve AT MOST ${input.maxPicks} candidates, and only genuinely high-quality setups — it is fine to approve zero. For every candidate return a decision. stop_loss must be a price below the breakout line (typically just under the base). conviction 0-100. aim_target_pct = the realistic maximum % gain you expect from entry within ~3 months (base target is 10%; can be lower or higher, e.g. 15-30% for strong leaders), adjusted for the global macro risk.`;
+Reconcile disagreements between agents. Approve AT MOST ${input.maxPicks} candidates, and only genuinely high-quality setups with strong conviction (75+ out of 100) — never pick randomly or fill slots; it is fine to approve zero. For every candidate return a decision. stop_loss must be a price below the breakout line (typically just under the base). conviction 0-100. aim_target_pct = the realistic maximum % gain you expect from entry within ~3 months (base target is 10%; can be lower or higher, e.g. 15-30% for strong leaders), adjusted for the global macro risk.`;
 
   const master = await callAgentJSON<{ summary: string; decisions: MasterDecision[] }>(
     `${BASE}\n\nYou are the Master Conviction agent (lead portfolio manager). You read every specialist's opinion and make the final, accountable decision.`,
@@ -176,7 +176,7 @@ Reconcile disagreements between agents. Approve AT MOST ${input.maxPicks} candid
     .filter((d) => candidates.some((c) => c.symbol === d.symbol))
     .map((d) => ({ ...d, conviction: Math.max(0, Math.min(100, Math.round(d.conviction))) }));
   const approved = decisions
-    .filter((d) => d.approve && d.conviction >= 65)
+    .filter((d) => d.approve && d.conviction >= 75) // strong conviction only — never fill slots
     .sort((a, b) => b.conviction - a.conviction)
     .slice(0, input.maxPicks);
 
