@@ -252,6 +252,7 @@ function DebatePage() {
   const [optimistic, setOptimistic] = useState<DebateMessage[]>([]);
   const kickedRef = useRef(false);
   const loopRef = useRef(false);
+  const generatingRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // decision board (last scan deliberation)
@@ -263,6 +264,7 @@ function DebatePage() {
       const st = await fetchState();
       setMessages(st.messages ?? []);
       setGenerating(st.mode !== "idle");
+      generatingRef.current = st.mode !== "idle";
       return st;
     } catch {
       return null;
@@ -305,10 +307,23 @@ function DebatePage() {
       }
     });
     fetchDebate().then(setData).catch(() => setData(null));
-    const t = setInterval(() => {
-      if (document.visibilityState === "visible") refresh();
-    }, 3000);
-    return () => clearInterval(t);
+    // Adaptive polling: fast while the panel is speaking (live feel), slow when
+    // the room is idle — this used to hammer the server every 3s forever.
+    let stopped = false;
+    const tick = async () => {
+      if (stopped) return;
+      if (document.visibilityState === "visible") {
+        try {
+          const st = await fetchState();
+          setMessages(st.messages ?? []);
+          setGenerating(st.mode !== "idle");
+        } catch { /* retry next tick */ }
+      }
+      const delay = generatingRef.current ? 4_000 : 12_000;
+      setTimeout(tick, delay);
+    };
+    setTimeout(tick, 2_000);
+    return () => { stopped = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

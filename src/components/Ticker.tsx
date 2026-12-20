@@ -1,34 +1,66 @@
-const items = [
-  ["NIFTY 50", "24,812.30", "+0.62%"],
-  ["BANKNIFTY", "52,148.10", "+0.41%"],
-  ["NIFTY DEFENCE", "8,724.55", "+2.11%"],
-  ["NIFTY PHARMA", "22,488.20", "+1.18%"],
-  ["NIFTY PSU", "6,310.80", "+1.74%"],
-  ["NIFTY IT", "41,902.40", "-0.34%"],
-  ["INDIA VIX", "12.84", "-3.21%"],
-  ["NIFTY ENERGY", "44,128.65", "+0.92%"],
-  ["NIFTY AUTO", "26,914.05", "+0.58%"],
-  ["NIFTY METAL", "9,442.30", "+1.06%"],
-];
+// Live ticker strip — real movers from the latest scan, not hardcoded prices.
+import { useEffect, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { getTickerMovers } from "@/lib/market.functions";
+
+function fmtClock(s: string | null) {
+  if (!s) return "";
+  const d = new Date(s);
+  if (!Number.isFinite(d.getTime())) return "";
+  return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
+}
 
 export function Ticker() {
+  const fetchMovers = useServerFn(getTickerMovers);
+  const [items, setItems] = useState<any[] | null>(null);
+  const [asOf, setAsOf] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      fetchMovers()
+        .then((r: any) => {
+          if (!alive) return;
+          setItems(r.items ?? []);
+          setAsOf(r.asOf ?? null);
+        })
+        .catch(() => {});
+    load();
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 120_000);
+    return () => { alive = false; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // No fake prices, ever: while loading or with no scan yet, the strip stays hidden.
+  if (!items || items.length === 0) return null;
+
   const row = (
     <div className="flex shrink-0 items-center gap-8 pr-8">
-      {items.map(([s, p, c]) => {
-        const up = c.startsWith("+");
+      {items.map((it) => {
+        const chg = Number(it.change_pct ?? 0);
+        const up = chg >= 0;
         return (
-          <div key={s} className="flex items-center gap-2 font-mono text-xs">
-            <span className="text-muted-foreground">{s}</span>
-            <span className="text-foreground">{p}</span>
-            <span className={up ? "text-success" : "text-destructive"}>{c}</span>
+          <div key={it.symbol} className="flex items-center gap-2 font-mono text-xs">
+            <span className="text-muted-foreground">{it.symbol}</span>
+            <span className="text-foreground">₹{Number(it.ltp ?? 0).toFixed(2)}</span>
+            <span className={up ? "text-success" : "text-destructive"}>
+              {up ? "+" : ""}{chg.toFixed(2)}%
+            </span>
           </div>
         );
       })}
     </div>
   );
+
   return (
     <div className="overflow-hidden border-y border-border bg-card/40">
-      <div className="flex w-max animate-ticker py-2">
+      <div className="flex w-max items-center animate-ticker py-2">
+        <div className="flex shrink-0 items-center gap-2 pr-8 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+          <span className="h-1.5 w-1.5 rounded-full bg-success" />
+          Live scan{asOf ? ` · ${fmtClock(asOf)} IST` : ""}
+        </div>
         {row}
         {row}
       </div>

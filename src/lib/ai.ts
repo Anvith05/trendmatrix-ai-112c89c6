@@ -30,7 +30,8 @@ type Provider = "openrouter" | "gemini" | "openai" | "lovable" | "custom";
 type AiConfig = {
   provider: Provider;
   baseUrl: string;
-  apiKey: string;
+  apiKey: string;      // primary key (kept for compatibility)
+  apiKeys: string[];   // primary first, then backups — failover chain
   defaultModel: string;
   defaultReasoningModel: string;
   defaultVisionModel: string;
@@ -65,35 +66,41 @@ function resolveConfig(): AiConfig | null {
   const openaiKey = env.OPENAI_API_KEY;
   const lovableKey = env.LOVABLE_API_KEY;
 
+  // Backup keys for automatic failover when the primary is rate-limited or
+  // out of quota. GEMINI_API_KEY_2 / _3 pair with GEMINI_API_KEY; AI_API_KEY_2
+  // pairs with a custom key. Order = failover priority.
+  const geminiKeys = [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3].filter(Boolean) as string[];
+  const customKeys = [env.AI_API_KEY, env.AI_API_KEY_2].filter(Boolean) as string[];
+
   let provider: Provider;
   let baseUrl: string;
-  let apiKey: string;
+  let apiKeys: string[];
   let normalize: (m: string) => string;
 
   if (customKey) {
     provider = "custom";
     baseUrl = (env.AI_BASE_URL ?? "https://openrouter.ai/api/v1").replace(/\/$/, "");
-    apiKey = customKey;
+    apiKeys = customKeys;
     normalize = baseUrl.includes("generativelanguage") ? stripProviderPrefix : (m) => m;
   } else if (openrouterKey) {
     provider = "openrouter";
     baseUrl = "https://openrouter.ai/api/v1";
-    apiKey = openrouterKey;
+    apiKeys = [openrouterKey];
     normalize = (m) => m;
   } else if (geminiKey) {
     provider = "gemini";
     baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai";
-    apiKey = geminiKey;
+    apiKeys = geminiKeys;
     normalize = stripProviderPrefix;
   } else if (openaiKey) {
     provider = "openai";
     baseUrl = "https://api.openai.com/v1";
-    apiKey = openaiKey;
+    apiKeys = [openaiKey];
     normalize = stripProviderPrefix;
   } else if (lovableKey) {
     provider = "lovable";
     baseUrl = "https://ai-gateway.lovable.dev";
-    apiKey = lovableKey;
+    apiKeys = [lovableKey];
     normalize = (m) => m;
   } else {
     return null;
@@ -110,7 +117,8 @@ function resolveConfig(): AiConfig | null {
   return {
     provider,
     baseUrl,
-    apiKey,
+    apiKey: apiKeys[0],
+    apiKeys,
     defaultModel: normalize(env.AI_MODEL ?? defaults.chat),
     defaultReasoningModel: normalize(env.AI_REASONING_MODEL ?? defaults.reasoning),
     defaultVisionModel: normalize(env.AI_VISION_MODEL ?? defaults.vision),
@@ -172,19 +180,27 @@ function mapHttpError(status: number, body: string): AIError {
  * POST to `${baseUrl}/chat/completions` with the resolved provider auth.
  * `body.model` is optional — when omitted the configured chat model is used —
  * and is normalised for the provider. Returns the parsed JSON.
+ *
+ * Key failover: the configured key chain (e.g. GEMINI_API_KEY + _2 + _3) is
+ * tried in order. A key that returns 429/403/402 (rate limit / quota) goes
+ * into a cooldown and the next key takes over automatically — one exhausted
+ * key never takes the AI desk down.
  */
 export async function chatCompletions(body: ChatBody): Promise<any> {
   const cfg = aiConfig();
   const payload = { ...body, model: resolveModel("chat", body.model) };
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${cfg.apiKey}`,
-    "Content-Type": "application/json",
+  const headers = (key: string): Record<string, string> => {
+    const h: Record<string, string> = {
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+    };
+    if (cfg.provider === "lovable") {
+      h["Lovable-API-Key"] = key;
+      h["x-lovable-key"] = key;
+    }
+    return h;
   };
-  if (cfg.provider === "lovable") {
-    headers["Lovable-API-Key"] = cfg.apiKey;
-    headers["x-lovable-key"] = cfg.apiKey;
-  }
 
   // The Lovable gateway exposes /chat/completions/v1 (suffix, not prefix).
   const url =
@@ -194,35 +210,61 @@ export async function chatCompletions(body: ChatBody): Promise<any> {
 
   let res: Response | null = null;
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let lastStatus = 0;
+  let lastBody = "";
+  const startedAt = Date.now();
+
+  for (let fetches = 0; fetches < 5; fetches++) {
+    // Pick the first key not in cooldown (failover chain order preserved).
+    const now = Date.now();
+    const key = cfg.apiKeys.find((k) => (keyCooldown.get(k) ?? 0) <= now);
+    if (!key) break; // every key is cooling down
     try {
       res = await fetch(url, {
         method: "POST",
-        headers,
+        headers: headers(key),
         body: JSON.stringify(payload),
-        // Keep the worst case (2 attempts) short enough that a full
-        // deliberation (specialists + master) fits a 300s serverless budget.
-        signal: AbortSignal.timeout(60_000),
+        // Keep the worst case short enough that a full scan + deliberation
+        // fits a 300s serverless budget.
+        signal: AbortSignal.timeout(Math.max(5_000, 60_000 - (Date.now() - startedAt))),
       });
     } catch (e) {
-      lastErr = e; // network hiccup — retry
-      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      lastErr = e; // network hiccup — brief backoff, retry (same or next key)
+      await new Promise((r) => setTimeout(r, 1000 * (fetches + 1)));
       continue;
     }
-    if (res.status === 429 || res.status === 502 || res.status === 503) {
+    if (res.status === 429 || res.status === 403 || res.status === 402) {
+      const t = await res.text().catch(() => "");
+      lastStatus = res.status;
+      lastBody = t;
+      // Quota exhaustion gets a long cooldown; plain rate limits a short one.
+      const longWait = /quota|exhausted|RESOURCE_EXHAUSTED|daily|per day|too many requests per/i.test(t);
+      keyCooldown.set(key, Date.now() + (longWait ? 30 * 60_000 : 60_000));
+      continue; // fail over to the next key immediately
+    }
+    if (res.status === 502 || res.status === 503) {
       await res.text().catch(() => "");
-      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 1500 * (fetches + 1)));
       continue;
     }
     break;
   }
-  if (!res) throw new AIError(500, `AI gateway unreachable: ${String((lastErr as Error)?.message ?? lastErr)}`);
+  if (!res || (lastStatus && !res.ok && (res.status === 429 || res.status === 403 || res.status === 402))) {
+    if (lastStatus) throw mapHttpError(lastStatus, lastBody);
+    if (lastErr) throw new AIError(500, `AI gateway unreachable: ${String((lastErr as Error)?.message ?? lastErr)}`);
+    throw new AIError(429, "All AI keys are rate-limited or out of quota right now — the panel will retry shortly.");
+  }
   if (!res.ok) {
     const t = await res.text().catch(() => "");
     throw mapHttpError(res.status, t);
   }
   return res.json();
 }
+
+// Per-key cooldowns (in-memory; per serverless instance). When a key is
+// rate-limited or out of quota we stop using it briefly and fail over to the
+// next key in the chain.
+const keyCooldown = new Map<string, number>();
 
 /** Gemini can return `content` as a string or as an array of typed parts. */
 function contentText(content: unknown): string {

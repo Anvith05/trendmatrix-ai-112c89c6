@@ -4,8 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { SiteNav } from "@/components/SiteNav";
 import { Ticker } from "@/components/Ticker";
 import { getCategoryStocks, getLatestRankings, runAgents } from "@/lib/market.functions";
-import { agents, sectors } from "@/lib/mockData";
-import { Activity, TrendingUp, Layers, Radar, RefreshCw, Loader2, X, Eye } from "lucide-react";
+import { Activity, TrendingUp, Layers, Radar, RefreshCw, Loader2, X, Eye, Cpu, MessageSquare } from "lucide-react";
 
 type Cat = "bullish_monthly" | "weekly_consolidation" | "synced_sector" | "high_conviction";
 
@@ -49,11 +48,14 @@ function Dashboard() {
   }
 
   const top = data.rankings.slice(0, 15);
-  const sortedSectors = [...sectors].sort((a, b) => b.syncScore - a.syncScore);
-  const bullishMonthly = data.rankings.filter((r) => r.monthly_score >= 65).length;
-  const tightWeekly = data.rankings.filter((r) => r.weekly_score >= 70).length;
-  const highConv = data.rankings.filter((r) => r.swing_score >= 70).length;
-  const syncSectors = new Set(data.rankings.filter((r) => r.sector_score >= 70).map((r) => r.sector)).size;
+  // Live aggregates computed server-side from the full scan.
+  const stats = (data as any).stats ?? {};
+  const sortedSectors: any[] = stats.topSectors ?? [];
+  const bullishMonthly = stats.bullishMonthly ?? 0;
+  const tightWeekly = stats.tightWeekly ?? 0;
+  const highConv = stats.highConv ?? 0;
+  const syncSectors = stats.syncSectors ?? 0;
+  const scannedTotal = stats.total ?? data.rankings.length;
 
   return (
     <div className="min-h-screen">
@@ -71,7 +73,7 @@ function Dashboard() {
             )}
           </div>
           <div className="flex gap-2">
-            <span className="hidden md:inline rounded-md glass px-3 py-1.5 text-xs font-mono text-muted-foreground">{data.rankings.length} stocks scanned</span>
+            <span className="hidden md:inline rounded-md glass px-3 py-1.5 text-xs font-mono text-muted-foreground">{scannedTotal} stocks scanned</span>
             <span className="hidden md:inline rounded-md glass px-3 py-1.5 text-xs font-mono text-success">{highConv} high-conviction</span>
             <button onClick={refresh} disabled={busy}
               className="inline-flex items-center gap-2 rounded-md bg-[var(--gradient-primary)] px-3 py-1.5 text-xs font-semibold text-primary-foreground glow disabled:opacity-50">
@@ -189,6 +191,9 @@ function Dashboard() {
               <Link to="/sectors" className="text-xs text-primary hover:underline">All →</Link>
             </div>
             <div className="space-y-2">
+              {sortedSectors.length === 0 && (
+                <p className="text-xs text-muted-foreground">Sector scores appear after the next live scan.</p>
+              )}
               {sortedSectors.map((s) => (
                 <Link to="/sectors/$sectorId" params={{ sectorId: s.id }} key={s.id} className="block">
                   <div className="flex items-center justify-between text-xs">
@@ -206,25 +211,30 @@ function Dashboard() {
 
         <div className="mt-6 rounded-xl glass p-4">
           <div className="mb-3 flex items-center justify-between text-sm">
-            <span className="font-semibold">Live Agent Activity</span>
+            <span className="font-semibold">Pipeline Status</span>
             <Link to="/agents" className="text-xs text-primary hover:underline">Open agent flow →</Link>
           </div>
           <div className="grid gap-3 md:grid-cols-4">
-            {agents.map((a) => (
-              <div key={a.id} className="rounded-lg border border-border p-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold">{a.name}</span>
-                  <span className="relative flex h-2 w-2">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-60" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
-                  </span>
-                </div>
-                <div className="mt-2 flex justify-between text-[11px] font-mono text-muted-foreground">
-                  <span>processed {data.rankings.length || a.processed}</span>
-                  <span className="text-primary">accepted {a.accepted}</span>
-                </div>
+            <div className="rounded-lg border border-border p-3">
+              <div className="flex items-center gap-2 text-xs font-semibold"><Cpu className="h-3.5 w-3.5 text-primary" /> Latest scan</div>
+              <div className="mt-2 text-[11px] font-mono text-muted-foreground">
+                {data.run
+                  ? `${new Date(data.run.finished_at ?? data.run.started_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
+                  : "no scan yet"}
               </div>
-            ))}
+            </div>
+            <div className="rounded-lg border border-border p-3">
+              <div className="flex items-center gap-2 text-xs font-semibold"><Activity className="h-3.5 w-3.5 text-primary" /> Coverage</div>
+              <div className="mt-2 text-[11px] font-mono text-muted-foreground">{scannedTotal} stocks ranked · {syncSectors} synced sectors</div>
+            </div>
+            <div className="rounded-lg border border-border p-3">
+              <div className="flex items-center gap-2 text-xs font-semibold"><TrendingUp className="h-3.5 w-3.5 text-primary" /> Eligible setups</div>
+              <div className="mt-2 text-[11px] font-mono text-muted-foreground">{highConv} high-conviction · {tightWeekly} tight bases</div>
+            </div>
+            <Link to="/debate" className="rounded-lg border border-border p-3 transition hover:border-primary/40">
+              <div className="flex items-center gap-2 text-xs font-semibold"><MessageSquare className="h-3.5 w-3.5 text-primary" /> AI Debate Room</div>
+              <div className="mt-2 text-[11px] font-mono text-muted-foreground">ask the panel why it picked →</div>
+            </Link>
           </div>
         </div>
       </div>

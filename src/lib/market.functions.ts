@@ -8,7 +8,7 @@ import {
   combine, detectBreakout, scoreFundamental, scoreMacro, scoreMonthly, scoreRS, scoreVolume, scoreWeekly,
   TOP_PICK_SWING_THRESHOLD,
 } from "./agents.server";
-import { sectors as MOCK_SECTORS } from "./mockData";
+
 import { z } from "zod";
 
 // Load human-curated rules captured in agent_feedback (role='rule' or
@@ -532,7 +532,30 @@ export const runAgents = createServerFn({ method: "POST" })
           status: "active",
         };
       });
-      if (newPicks.length) await supabaseAdmin.from("recommendations").insert(newPicks);
+      if (newPicks.length) {
+        const { data: inserted } = await supabaseAdmin
+          .from("recommendations").insert(newPicks)
+          .select("id, symbol, name, sector, ltp, swing_score, tags");
+        // Journal every new pick the moment it is suggested — the journal is
+        // the ledger of record for trades (UNIQUE(recommendation_id) keeps it
+        // 1:1 with recommendations, so re-runs can't duplicate rows).
+        const journalRows = (inserted ?? []).map((r) => ({
+          recommendation_id: r.id,
+          symbol: r.symbol,
+          name: r.name,
+          sector: r.sector,
+          entry_price: Number(r.ltp ?? 0),
+          status: "in_progress",
+          suggested_at: new Date().toISOString(),
+          swing_score: r.swing_score ?? null,
+          tags: (r.tags as string[] | null) ?? null,
+        }));
+        if (journalRows.length) {
+          await supabaseAdmin
+            .from("journal_entries")
+            .upsert(journalRows, { onConflict: "recommendation_id", ignoreDuplicates: true });
+        }
+      }
 
       // Persist the full debate so the Agents page shows what each AI actually said.
       await supabaseAdmin.from("price_cache").upsert({
@@ -571,13 +594,43 @@ export const getLatestRankings = createServerFn({ method: "GET" }).handler(async
   const { data: lastRun } = await supabaseAdmin
     .from("agent_runs").select("*").eq("status", "success")
     .order("finished_at", { ascending: false }).limit(1).maybeSingle();
-  if (!lastRun) return { run: null, rankings: [] as any[] };
-  const rankings = await selectAllPages<any>((from, to) =>
+  if (!lastRun) return { run: null, rankings: [] as any[], stats: { total: 0, bullishMonthly: 0, tightWeekly: 0, highConv: 0, syncSectors: 0, topSectors: [] as any[] } };
+  const rows = await selectAllPages<any>((from, to) =>
     supabaseAdmin
       .from("rankings").select("*").eq("run_id", lastRun.id)
       .order("swing_score", { ascending: false }).order("symbol", { ascending: true }).range(from, to),
   );
-  return { run: lastRun, rankings };
+  // Aggregate counts server-side and ship only the top of the table — this
+  // used to push all ~2,500 rows to the browser on every dashboard load.
+  const avg = (a: number[]) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
+  const bySector = new Map<string, any[]>();
+  for (const r of rows) {
+    const sec = r.sector ?? "Unknown";
+    if (!bySector.has(sec)) bySector.set(sec, []);
+    bySector.get(sec)!.push(r);
+  }
+  const topSectors = Array.from(bySector.entries())
+    .map(([name, list]) => {
+      const sync = avg(list.map((r) => r.sector_score ?? 0)) || avg(list.map((r) => ((r.monthly_score ?? 0) + (r.weekly_score ?? 0)) / 2));
+      return {
+        id: name.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        name,
+        syncScore: sync,
+        basingCount: list.filter((r) => (r.weekly_score ?? 0) >= 65 && (r.monthly_score ?? 0) >= 60).length,
+        totalStocks: list.length,
+      };
+    })
+    .sort((a, b) => b.syncScore - a.syncScore)
+    .slice(0, 8);
+  const stats = {
+    total: rows.length,
+    bullishMonthly: rows.filter((r) => (r.monthly_score ?? 0) >= 65).length,
+    tightWeekly: rows.filter((r) => (r.weekly_score ?? 0) >= 70).length,
+    highConv: rows.filter((r) => (r.swing_score ?? 0) >= TOP_PICK_SWING_THRESHOLD).length,
+    syncSectors: new Set(rows.filter((r) => (r.sector_score ?? 0) >= 70).map((r) => r.sector)).size,
+    topSectors,
+  };
+  return { run: lastRun, rankings: rows.slice(0, 200), stats };
 });
 
 export const searchUniverse = createServerFn({ method: "GET" })
@@ -783,10 +836,10 @@ RULE: <one-line rule the scoring engine should remember>`;
     return { reply };
   });
 
-// Top sectors — uses the Sector AI heatmap ranking (mockData sectors sorted by
-// syncScore) so what shows on /sectors matches what shows on /picks. For each
-// top sector we pull the top stocks (by swing_score) from the latest rankings
-// run whose sector matches by name (case-insensitive substring either way).
+// Top sectors — ranked by LIVE scan aggregates (no synthetic scores), so what
+// shows on /sectors matches what shows on /picks. For each top sector we pull
+// the top stocks (by swing_score) from the latest rankings run whose sector
+// matches by name (case-insensitive substring either way).
 export const getTopSectors = createServerFn({ method: "GET" }).handler(async () => {
   const { data: lastRun } = await supabaseAdmin
     .from("agent_runs").select("*").eq("status", "success")
@@ -804,7 +857,23 @@ export const getTopSectors = createServerFn({ method: "GET" }).handler(async () 
   );
   const kindMap = new Map(uni.map((u) => [u.symbol, u.kind ?? "stock"]));
 
-  const topSectorList = [...MOCK_SECTORS].sort((a, b) => b.syncScore - a.syncScore).slice(0, 3);
+  // Rank sectors by LIVE scan data — no synthetic scores.
+  const avg = (a: number[]) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
+  const bySector = new Map<string, any[]>();
+  for (const r of rows) {
+    const sec = r.sector ?? "Unknown";
+    if (!bySector.has(sec)) bySector.set(sec, []);
+    bySector.get(sec)!.push(r);
+  }
+  const topSectorList = Array.from(bySector.entries())
+    .map(([name, list]) => ({
+      name,
+      syncScore: avg(list.map((r) => r.sector_score ?? 0)) || avg(list.map((r) => ((r.monthly_score ?? 0) + (r.weekly_score ?? 0)) / 2)),
+      monthlyTrend: avg(list.map((r) => r.monthly_score ?? 0)),
+      rs: avg(list.map((r) => (r.rs_score ?? 50) - 50)),
+    }))
+    .sort((a, b) => b.syncScore - a.syncScore)
+    .slice(0, 3);
 
   const sectors = topSectorList.map((s) => {
     const needle = s.name.toLowerCase();
@@ -828,6 +897,79 @@ export const getTopSectors = createServerFn({ method: "GET" }).handler(async () 
   });
 
   return { sectors };
+});
+
+// Live ticker strip: top swing scorers from the latest scan (light query —
+// replaces the old hardcoded fake index prices).
+export const getTickerMovers = createServerFn({ method: "GET" }).handler(async () => {
+  const { data: lastRun } = await supabaseAdmin
+    .from("agent_runs").select("*").eq("status", "success")
+    .order("finished_at", { ascending: false }).limit(1).maybeSingle();
+  if (!lastRun) return { asOf: null, items: [] as any[] };
+  const { data: rows } = await supabaseAdmin
+    .from("rankings")
+    .select("symbol, name, sector, ltp, change_pct, swing_score")
+    .eq("run_id", lastRun.id)
+    .order("swing_score", { ascending: false }).limit(14);
+  return { asOf: lastRun.finished_at ?? lastRun.started_at, items: rows ?? [] };
+});
+
+// Everything the landing page needs in one light call — all live.
+export const getLandingSnapshot = createServerFn({ method: "GET" }).handler(async () => {
+  const { count: universeCount } = await supabaseAdmin
+    .from("stock_universe").select("symbol", { count: "exact", head: true });
+  const { data: lastRun } = await supabaseAdmin
+    .from("agent_runs").select("*").eq("status", "success")
+    .order("finished_at", { ascending: false }).limit(1).maybeSingle();
+
+  let topRanked: any[] = [];
+  let topSectors: any[] = [];
+  if (lastRun) {
+    const { data: rows } = await supabaseAdmin
+      .from("rankings").select("symbol, name, sector, ltp, monthly_score, weekly_score, rs_score, swing_score, sector_score")
+      .eq("run_id", lastRun.id)
+      .order("swing_score", { ascending: false }).limit(40);
+    topRanked = (rows ?? []).slice(0, 6);
+    const avg = (a: number[]) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : 0);
+    const bySector = new Map<string, any[]>();
+    for (const r of rows ?? []) {
+      const sec = r.sector ?? "Unknown";
+      if (!bySector.has(sec)) bySector.set(sec, []);
+      bySector.get(sec)!.push(r);
+    }
+    topSectors = Array.from(bySector.entries())
+      .map(([name, list]) => {
+        const sync = avg(list.map((r) => r.sector_score ?? 0)) || avg(list.map((r) => ((r.monthly_score ?? 0) + (r.weekly_score ?? 0)) / 2));
+        return {
+          id: name.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+          name,
+          syncScore: sync,
+          basingCount: list.filter((r) => (r.weekly_score ?? 0) >= 65 && (r.monthly_score ?? 0) >= 60).length,
+          totalStocks: list.length,
+        };
+      })
+      .sort((a, b) => b.syncScore - a.syncScore)
+      .slice(0, 6);
+  }
+
+  const { data: recs } = await supabaseAdmin
+    .from("recommendations").select("*").eq("status", "active")
+    .order("swing_score", { ascending: false }).limit(3);
+  const topPicks = (recs ?? []).map((r: any) => ({
+    symbol: r.symbol,
+    name: r.name ?? r.symbol,
+    conviction: r.swing_score,
+    aim_target_pct: (r.reasoning ?? {}).aim_target_pct ?? null,
+    sector: r.sector ?? "",
+  }));
+
+  return {
+    universeCount: universeCount ?? 0,
+    lastRun: lastRun ? { id: lastRun.id, finished_at: lastRun.finished_at, scanned: lastRun.scanned ?? lastRun.ranked ?? null } : null,
+    topRanked,
+    topSectors,
+    topPicks,
+  };
 });
 
 // === Backtest (2000 → present) ===
@@ -1021,7 +1163,7 @@ export const discardJournalTrade = createServerFn({ method: "POST" })
 export const getJournal = createServerFn({ method: "GET" }).handler(async () => {
   const { data } = await supabaseAdmin
     .from("journal_entries").select("*")
-    .order("suggested_at", { ascending: false }).limit(500);
+    .order("suggested_at", { ascending: false }).limit(300);
 
   // History is immutable: every closed trade (TP hit / loser) stays in the log
   // forever, even if the same symbol is suggested again later. We only collapse
