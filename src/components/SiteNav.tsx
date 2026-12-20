@@ -18,6 +18,7 @@ export function SiteNav() {
             { to: "/picks", label: "Top Picks" },
             { to: "/debate", label: "AI Debate" },
             { to: "/journal", label: "Journal" },
+            { to: "/backtest", label: "Backtest" },
             { to: "/research", label: "Research" },
             { to: "/agents", label: "AI Agents" },
             { to: "/sectors", label: "Sectors" },

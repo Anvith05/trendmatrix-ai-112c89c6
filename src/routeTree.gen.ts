@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentsRouteImport } from './routes/agents'
+import { Route as BacktestRouteImport } from './routes/backtest'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as DebateRouteImport } from './routes/debate'
 import { Route as JournalRouteImport } from './routes/journal'
@@ -20,6 +21,7 @@ import { Route as ResearchRouteImport } from './routes/research'
 import { Route as TrainingRouteImport } from './routes/training'
 import { Route as SectorsIndexRouteImport } from './routes/sectors.index'
 import { Route as SectorsSectorIdRouteImport } from './routes/sectors.$sectorId'
+import { Route as ApiPublicBacktestRouteImport } from './routes/api/public/backtest'
 import { Route as ApiPublicDebateRouteImport } from './routes/api/public/debate'
 import { Route as ApiPublicRunAgentsRouteImport } from './routes/api/public/run-agents'
 import { Route as ApiPublicRunRiskScanRouteImport } from './routes/api/public/run-risk-scan'
@@ -32,6 +34,11 @@ const IndexRoute = IndexRouteImport.update({
 const AgentsRoute = AgentsRouteImport.update({
   id: '/agents',
   path: '/agents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BacktestRoute = BacktestRouteImport.update({
+  id: '/backtest',
+  path: '/backtest',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardRoute = DashboardRouteImport.update({
@@ -79,6 +86,11 @@ const SectorsSectorIdRoute = SectorsSectorIdRouteImport.update({
   path: '/sectors/$sectorId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicBacktestRoute = ApiPublicBacktestRouteImport.update({
+  id: '/api/public/backtest',
+  path: '/api/public/backtest',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicDebateRoute = ApiPublicDebateRouteImport.update({
   id: '/api/public/debate',
   path: '/api/public/debate',
@@ -98,6 +110,7 @@ const ApiPublicRunRiskScanRoute = ApiPublicRunRiskScanRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
+  '/backtest': typeof BacktestRoute
   '/dashboard': typeof DashboardRoute
   '/debate': typeof DebateRoute
   '/journal': typeof JournalRoute
@@ -107,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/training': typeof TrainingRoute
   '/sectors/$sectorId': typeof SectorsSectorIdRoute
   '/sectors/': typeof SectorsIndexRoute
+  '/api/public/backtest': typeof ApiPublicBacktestRoute
   '/api/public/debate': typeof ApiPublicDebateRoute
   '/api/public/run-agents': typeof ApiPublicRunAgentsRoute
   '/api/public/run-risk-scan': typeof ApiPublicRunRiskScanRoute
@@ -114,6 +128,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
+  '/backtest': typeof BacktestRoute
   '/dashboard': typeof DashboardRoute
   '/debate': typeof DebateRoute
   '/journal': typeof JournalRoute
@@ -123,6 +138,7 @@ export interface FileRoutesByTo {
   '/training': typeof TrainingRoute
   '/sectors/$sectorId': typeof SectorsSectorIdRoute
   '/sectors': typeof SectorsIndexRoute
+  '/api/public/backtest': typeof ApiPublicBacktestRoute
   '/api/public/debate': typeof ApiPublicDebateRoute
   '/api/public/run-agents': typeof ApiPublicRunAgentsRoute
   '/api/public/run-risk-scan': typeof ApiPublicRunRiskScanRoute
@@ -131,6 +147,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
+  '/backtest': typeof BacktestRoute
   '/dashboard': typeof DashboardRoute
   '/debate': typeof DebateRoute
   '/journal': typeof JournalRoute
@@ -140,6 +157,7 @@ export interface FileRoutesById {
   '/training': typeof TrainingRoute
   '/sectors/$sectorId': typeof SectorsSectorIdRoute
   '/sectors/': typeof SectorsIndexRoute
+  '/api/public/backtest': typeof ApiPublicBacktestRoute
   '/api/public/debate': typeof ApiPublicDebateRoute
   '/api/public/run-agents': typeof ApiPublicRunAgentsRoute
   '/api/public/run-risk-scan': typeof ApiPublicRunRiskScanRoute
@@ -149,6 +167,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/agents'
+    | '/backtest'
     | '/dashboard'
     | '/debate'
     | '/journal'
@@ -158,6 +177,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/sectors/$sectorId'
     | '/sectors/'
+    | '/api/public/backtest'
     | '/api/public/debate'
     | '/api/public/run-agents'
     | '/api/public/run-risk-scan'
@@ -165,6 +185,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/agents'
+    | '/backtest'
     | '/dashboard'
     | '/debate'
     | '/journal'
@@ -174,6 +195,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/sectors/$sectorId'
     | '/sectors'
+    | '/api/public/backtest'
     | '/api/public/debate'
     | '/api/public/run-agents'
     | '/api/public/run-risk-scan'
@@ -181,6 +203,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/agents'
+    | '/backtest'
     | '/dashboard'
     | '/debate'
     | '/journal'
@@ -190,6 +213,7 @@ export interface FileRouteTypes {
     | '/training'
     | '/sectors/$sectorId'
     | '/sectors/'
+    | '/api/public/backtest'
     | '/api/public/debate'
     | '/api/public/run-agents'
     | '/api/public/run-risk-scan'
@@ -198,6 +222,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AgentsRoute: typeof AgentsRoute
+  BacktestRoute: typeof BacktestRoute
   DashboardRoute: typeof DashboardRoute
   DebateRoute: typeof DebateRoute
   JournalRoute: typeof JournalRoute
@@ -207,6 +232,7 @@ export interface RootRouteChildren {
   TrainingRoute: typeof TrainingRoute
   SectorsSectorIdRoute: typeof SectorsSectorIdRoute
   SectorsIndexRoute: typeof SectorsIndexRoute
+  ApiPublicBacktestRoute: typeof ApiPublicBacktestRoute
   ApiPublicDebateRoute: typeof ApiPublicDebateRoute
   ApiPublicRunAgentsRoute: typeof ApiPublicRunAgentsRoute
   ApiPublicRunRiskScanRoute: typeof ApiPublicRunRiskScanRoute
@@ -226,6 +252,13 @@ declare module '@tanstack/react-router' {
       path: '/agents'
       fullPath: '/agents'
       preLoaderRoute: typeof AgentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/backtest': {
+      id: '/backtest'
+      path: '/backtest'
+      fullPath: '/backtest'
+      preLoaderRoute: typeof BacktestRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard': {
@@ -291,6 +324,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SectorsSectorIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/backtest': {
+      id: '/api/public/backtest'
+      path: '/api/public/backtest'
+      fullPath: '/api/public/backtest'
+      preLoaderRoute: typeof ApiPublicBacktestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/debate': {
       id: '/api/public/debate'
       path: '/api/public/debate'
@@ -318,6 +358,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AgentsRoute: AgentsRoute,
+  BacktestRoute: BacktestRoute,
   DashboardRoute: DashboardRoute,
   DebateRoute: DebateRoute,
   JournalRoute: JournalRoute,
@@ -327,6 +368,7 @@ const rootRouteChildren: RootRouteChildren = {
   TrainingRoute: TrainingRoute,
   SectorsSectorIdRoute: SectorsSectorIdRoute,
   SectorsIndexRoute: SectorsIndexRoute,
+  ApiPublicBacktestRoute: ApiPublicBacktestRoute,
   ApiPublicDebateRoute: ApiPublicDebateRoute,
   ApiPublicRunAgentsRoute: ApiPublicRunAgentsRoute,
   ApiPublicRunRiskScanRoute: ApiPublicRunRiskScanRoute,

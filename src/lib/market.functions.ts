@@ -1010,7 +1010,7 @@ export const runBacktest = createServerFn({ method: "POST" })
     for (const u of universe) {
       const quote = await fetchYahooChart(u.yahoo_symbol, "max", "1wk");
       if (!quote?.candles?.length) continue;
-      const candles = quote.candles.filter((c) => c.t * 1000 >= fromMs);
+      const candles = quote.candles.filter((c) => c.t >= fromMs);
       if (candles.length < 50) continue;
 
       // Slide forward; whenever a new breakout fires (bars_since === 0), open a
@@ -1037,9 +1037,9 @@ export const runBacktest = createServerFn({ method: "POST" })
           const outcome = ret >= 30 ? "winner" : ret <= -10 ? "loser" : "neutral";
           allTrades.push({
             run_id: runRow.id, symbol: u.symbol, name: u.name, sector: u.sector,
-            entry_date: new Date(entryBar.t * 1000).toISOString().slice(0, 10),
+            entry_date: new Date(entryBar.t).toISOString().slice(0, 10),
             entry_price: Number(entry.toFixed(2)),
-            exit_date: new Date(candles[exitIdx].t * 1000).toISOString().slice(0, 10),
+            exit_date: new Date(candles[exitIdx].t).toISOString().slice(0, 10),
             exit_price: Number(exitPrice.toFixed(2)),
             peak_price: Number(peak.toFixed(2)),
             return_pct: Number(ret.toFixed(2)),
