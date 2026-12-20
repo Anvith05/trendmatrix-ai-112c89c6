@@ -1163,6 +1163,7 @@ export const discardJournalTrade = createServerFn({ method: "POST" })
 export const getJournal = createServerFn({ method: "GET" }).handler(async () => {
   const { data } = await supabaseAdmin
     .from("journal_entries").select("*")
+    .neq("status", "archived")
     .order("suggested_at", { ascending: false }).limit(300);
 
   // History is immutable: every closed trade (TP hit / loser) stays in the log
