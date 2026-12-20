@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { fetchYahooChart, recommendationQuoteSnapshot } from "./yahoo.server";
 import { chatCompletions } from "./ai";
+import { mapLimit } from "./concurrency";
 import {
   combine, detectBreakout, scoreFundamental, scoreMacro, scoreMonthly, scoreRS, scoreVolume, scoreWeekly,
   TOP_PICK_SWING_THRESHOLD,
@@ -182,61 +183,180 @@ export const getQuote = createServerFn({ method: "GET" })
     return payload;
   });
 
+// === Full-universe agent scan (chunked) ===
+// Scans every active NSE symbol (~2500). Because a single serverless function
+// has a hard time limit, the scan is chunked: each invocation fetches+scores a
+// slice of the universe into scan_staging, advances an optimistic cursor on
+// agent_runs, and self-chains (fire-and-forget POST) until every symbol is
+// processed. The final invocation analyses the full staged universe, writes
+// rankings and runs the LLM deliberation exactly as before.
+const SCAN_CHUNK = Number(process.env.SCAN_CHUNK_SIZE ?? 250);
+const SCAN_CONCURRENCY = Number(process.env.SCAN_FETCH_CONCURRENCY ?? 12);
+const SCAN_BUDGET_MS = Number(process.env.SCAN_BUDGET_MS ?? 240_000);
+
+function selfContinueScan(_runId: string) {
+  const host = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "")
+    .replace(/^https?:\/\//, "");
+  if (!host) return;
+  const secret = process.env.CRON_SECRET;
+  fetch(`https://${host}/api/public/run-agents?source=continue`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(secret ? { "x-cron-secret": secret } : {}),
+    },
+    body: "{}",
+  }).catch(() => {});
+}
+
 export const runAgents = createServerFn({ method: "POST" })
   .inputValidator((d: { source?: string }) => d ?? {})
   .handler(async ({ data }) => {
-    const { data: run } = await supabaseAdmin
-      .from("agent_runs").insert({ source: data?.source ?? "manual", status: "running" })
-      .select().single();
-    if (!run) throw new Error("Failed to create run");
+    const t0 = Date.now();
+
+    // ---- resolve run: continue an in-flight scan or start a new one ----
+    let run: any = null;
+    const { data: activeRun } = await supabaseAdmin
+      .from("agent_runs").select("*").eq("status", "running")
+      .order("started_at", { ascending: false }).limit(1).maybeSingle();
+    if (activeRun) {
+      const ageMs = Date.now() - new Date(activeRun.started_at).getTime();
+      if (ageMs > 90 * 60_000) {
+        await supabaseAdmin.from("agent_runs").update({
+          status: "error", error: "stale run abandoned", finished_at: new Date().toISOString(),
+        }).eq("id", activeRun.id);
+      } else {
+        run = activeRun;
+      }
+    }
+    if (!run) {
+      const { data: created } = await supabaseAdmin
+        .from("agent_runs").insert({ source: data?.source ?? "manual", status: "running" })
+        .select().single();
+      if (!created) throw new Error("Failed to create run");
+      run = created;
+    }
+
+    const progress = (phase: string, scanned: number, total: number) => ({
+      run_id: run.id, phase, scanned, total, ranked: 0, new_picks: 0,
+    });
 
     try {
-      const { data: universe } = await supabaseAdmin.from("stock_universe").select("*").eq("active", true);
-      if (!universe) throw new Error("Empty universe");
+      const { data: universeRows } = await supabaseAdmin
+        .from("stock_universe").select("*").eq("active", true)
+        .order("symbol", { ascending: true });
+      const universe = universeRows ?? [];
+      if (!universe.length) throw new Error("Empty universe");
 
       const benchmark = await getBenchmark();
       const macro = scoreMacro(benchmark);
       const lib = await loadTrainingLibrary();
 
-      // First pass: per-symbol scores (no sector yet)
+      const lastClose = (cs: any[], step: number, n: number) => {
+        const out: number[] = [];
+        for (let i = cs.length - 1; i >= 0 && out.length < n; i -= step) out.unshift(Number(cs[i].c.toFixed(2)));
+        return out;
+      };
+
+      // ---- fetch + score in chunks, persisting each chunk to scan_staging ----
+      let cursor = Number(run.cursor ?? 0);
+      while (cursor < universe.length && Date.now() - t0 < SCAN_BUDGET_MS) {
+        const chunk = universe.slice(cursor, cursor + SCAN_CHUNK);
+        const payloads = await mapLimit(chunk, SCAN_CONCURRENCY, async (u: any) => {
+          try {
+            const q = await fetchYahooChart(u.yahoo_symbol, "1y", "1d");
+            if (!q) return null;
+            const m = scoreMonthly(q.candles);
+            const w = scoreWeekly(q.candles);
+            const v = scoreVolume(q.candles);
+            const r = scoreRS(q.candles, benchmark);
+            const f = scoreFundamental(q);
+            const tags = autoTags(m.score, w.score, v.score, r.score);
+            const structure = deriveStructure(m.score, w.score, v.score);
+            const history = patternMatchScore(tags, structure, lib);
+            const breakout = detectBreakout(q.candles);
+            return {
+              symbol: u.symbol, name: u.name, sector: u.sector, kind: u.kind ?? "stock",
+              yahoo_symbol: u.yahoo_symbol,
+              ltp: q.ltp, change_pct: q.changePct, price_as_of: q.priceAsOf,
+              monthly_score: m.score, weekly_score: w.score, volume_score: v.score,
+              rs_score: r.score, fundamental_score: f.score, history_score: history,
+              reasons: {
+                monthly: m.reason, weekly: w.reason, volume: v.reason,
+                rs: r.reason, fundamental: f.reason,
+              },
+              tags, breakout,
+              monthly_closes: lastClose(q.candles, 21, 12),
+              weekly_closes: lastClose(q.candles, 5, 26),
+            };
+          } catch {
+            return null;
+          }
+        });
+        const stagingRows = payloads.filter(Boolean).map((p: any) => ({
+          run_id: run.id, symbol: p.symbol, payload: p,
+        }));
+        for (let k = 0; k < stagingRows.length; k += 250) {
+          const { error: stErr } = await supabaseAdmin
+            .from("scan_staging").upsert(stagingRows.slice(k, k + 250), { onConflict: "run_id,symbol" });
+          if (stErr) throw new Error(`scan_staging upsert failed: ${stErr.message}`);
+        }
+        const advanceTo = cursor + chunk.length;
+        const { data: advanced } = await supabaseAdmin
+          .from("agent_runs")
+          .update({ cursor: advanceTo, scanned: advanceTo })
+          .eq("id", run.id).eq("cursor", cursor)
+          .select("id");
+        if (!advanced || !advanced.length) {
+          // Another invocation took over this run — stand down.
+          return progress("handed_off", cursor, universe.length);
+        }
+        cursor = advanceTo;
+      }
+
+      if (cursor < universe.length) {
+        // Budget exhausted — chain another invocation to continue the scan.
+        void selfContinueScan(run.id);
+        return progress("fetching", cursor, universe.length);
+      }
+
+      // ---- finalise: analyse the full staged universe in one pass ----
       const results: any[] = [];
-      for (const u of universe) {
-        const q = await fetchYahooChart(u.yahoo_symbol, "1y", "1d");
-        if (!q) continue;
-        const m = scoreMonthly(q.candles);
-        const w = scoreWeekly(q.candles);
-        const v = scoreVolume(q.candles);
-        const r = scoreRS(q.candles, benchmark);
-        const f = scoreFundamental(q);
-        const tags = autoTags(m.score, w.score, v.score, r.score);
-        const structure = deriveStructure(m.score, w.score, v.score);
-        const history = patternMatchScore(tags, structure, lib);
-        const breakout = detectBreakout(q.candles);
-        results.push({ u, q, m, w, v, r, f, history, tags, breakout });
+      for (let offset = 0; ; offset += 1000) {
+        const { data: page } = await supabaseAdmin
+          .from("scan_staging").select("payload").eq("run_id", run.id)
+          .order("symbol", { ascending: true }).range(offset, offset + 999);
+        results.push(...(page ?? []).map((p: any) => p.payload));
+        if (!page || page.length < 1000) break;
       }
 
       // Sector aggregates
       const sectorAvg: Record<string, number> = {};
       const sectorCount: Record<string, number> = {};
       for (const x of results) {
-        const s = x.u.sector;
-        sectorAvg[s] = (sectorAvg[s] ?? 0) + (x.m.score + x.w.score) / 2;
+        const s = x.sector;
+        sectorAvg[s] = (sectorAvg[s] ?? 0) + (x.monthly_score + x.weekly_score) / 2;
         sectorCount[s] = (sectorCount[s] ?? 0) + 1;
       }
       const sectorScore: Record<string, number> = {};
       for (const k of Object.keys(sectorAvg)) sectorScore[k] = Math.round(sectorAvg[k] / sectorCount[k]);
 
-      const rows = results.map((x) => {
-        const sector = sectorScore[x.u.sector] ?? 60;
+      const scoreStaged = (x: any) => {
+        const sector = sectorScore[x.sector] ?? 60;
         const s = combine({
-          monthly: x.m.score, weekly: x.w.score, sector, history: x.history,
-          fundamental: x.f.score, macro, rs: x.r.score, volume: x.v.score,
-          reasoning: { monthly: x.m.reason, weekly: x.w.reason, volume: x.v.reason, rs: x.r.reason, fundamental: x.f.reason },
+          monthly: x.monthly_score, weekly: x.weekly_score, sector, history: x.history_score,
+          fundamental: x.fundamental_score, macro, rs: x.rs_score, volume: x.volume_score,
+          reasoning: x.reasons,
         } as any);
+        return { s, sector };
+      };
+
+      const rows = results.map((x) => {
+        const { s } = scoreStaged(x);
         return {
           run_id: run.id,
-          symbol: x.u.symbol, name: x.u.name, sector: x.u.sector,
-          ltp: x.q.ltp, change_pct: x.q.changePct,
+          symbol: x.symbol, name: x.name, sector: x.sector,
+          ltp: x.ltp, change_pct: x.change_pct,
           monthly_score: s.monthly, weekly_score: s.weekly, sector_score: s.sector,
           history_score: s.history, fundamental_score: s.fundamental, macro_score: s.macro,
           rs_score: s.rs, volume_score: s.volume, swing_score: s.swing,
@@ -244,7 +364,9 @@ export const runAgents = createServerFn({ method: "POST" })
         };
       });
 
-      if (rows.length) await supabaseAdmin.from("rankings").insert(rows);
+      for (let k = 0; k < rows.length; k += 500) {
+        await supabaseAdmin.from("rankings").insert(rows.slice(k, k + 500));
+      }
 
       // === Strong recommendations pipeline ===
       // 1a) Archive expired active recommendations (time-based)
@@ -256,16 +378,16 @@ export const runAgents = createServerFn({ method: "POST" })
 
       // 1b) Archive picks that have run more than +10% above their entry
       //     (breakout line) — too extended, no longer a clean entry.
-      const breakoutBySymbol = new Map(results.map((x) => [x.u.symbol, x.breakout]));
+      const breakoutBySymbol = new Map(results.map((x) => [x.symbol, x.breakout]));
       const { data: liveActive } = await supabaseAdmin
         .from("recommendations").select("id, symbol, entry_price, ltp")
         .eq("status", "active");
       const extendedIds: string[] = [];
       for (const row of liveActive ?? []) {
-        const br = breakoutBySymbol.get(row.symbol);
+        const br = breakoutBySymbol.get(row.symbol) as any;
         const ref = Number(row.entry_price ?? br?.breakout_price ?? 0);
-        const r = results.find((x) => x.u.symbol === row.symbol);
-        const last = r?.q?.ltp ?? Number(row.ltp ?? 0);
+        const r = results.find((x) => x.symbol === row.symbol);
+        const last = r?.ltp ?? Number(row.ltp ?? 0);
         if (ref > 0 && last > 0 && ((last - ref) / ref) * 100 > 10) extendedIds.push(row.id);
       }
       if (extendedIds.length) {
@@ -276,43 +398,30 @@ export const runAgents = createServerFn({ method: "POST" })
 
       // 2) Pick top breakout candidates — must (a) match a training pattern,
       //    (b) have actually broken out of a base in the last ~3 weeks, and
-      //    (c) still trade within +10% of the breakout line (initial breakout
-      //    or pullback/retest). Anything extended >10% above the line is
-      //    skipped — too late to enter.
-      //    Macro and historical-pattern scores are EXCLUDED from selection
-      //    (info-only) per user requirement.
+      //    (c) still trade within +10% of the breakout line. Macro and
+      //    historical-pattern scores are EXCLUDED (info-only).
       const learning = await loadOutcomeAdjustments();
       const candidates = results
         .map((x) => {
-          const sector = sectorScore[x.u.sector] ?? 60;
-          const s = combine({
-            monthly: x.m.score, weekly: x.w.score, sector, history: x.history,
-            fundamental: x.f.score, macro, rs: x.r.score, volume: x.v.score,
-            reasoning: { monthly: x.m.reason, weekly: x.w.reason, volume: x.v.reason, rs: x.r.reason, fundamental: x.f.reason },
-          } as any);
-          // Composite quality (no macro, no history): swing + volume + weekly base
-          // then adjusted by what past winners/losers taught us.
-          const learned = learning.adjust(x.u.sector, x.tags ?? []);
-          const quality = s.swing * 0.7 + x.v.score * 0.2 + x.w.score * 0.1 + learned;
-          return { x, s, quality, learned };
+          const { s, sector } = scoreStaged(x);
+          const learned = learning.adjust(x.sector, x.tags ?? []);
+          const quality = s.swing * 0.7 + x.volume_score * 0.2 + x.weekly_score * 0.1 + learned;
+          return { x, s, sector, quality, learned };
         })
-
         .filter(({ s, x, quality }) =>
-          x.breakout.in_window &&                  // within breakout → +10% zone
+          x.breakout?.in_window &&                  // within breakout → +10% zone
           x.breakout.bars_since <= 25 &&           // breakout is recent
           s.swing >= TOP_PICK_SWING_THRESHOLD &&   // 70+ swing
-          x.m.score >= 60 &&                       // monthly trend up
-          x.w.score >= 55 &&                       // some base structure
-          x.v.score >= 55 &&                       // volume not drying badly
+          x.monthly_score >= 60 &&                 // monthly trend up
+          x.weekly_score >= 55 &&                  // some base structure
+          x.volume_score >= 55 &&                  // volume not drying badly
           quality >= 68 &&
           x.tags.length > 0,
         )
         .sort((a, b) => b.quality - a.quality)
         .slice(0, 5);
 
-      // 3) Fetch currently-active + still-running journal symbols to avoid
-      //    re-suggesting a stock that is already in flight. A symbol becomes
-      //    eligible again only once its trade closes (target hit / graded).
+      // 3) Avoid re-suggesting a stock that is already in flight.
       const { data: activeRows } = await supabaseAdmin
         .from("recommendations").select("symbol").eq("status", "active");
       const { data: runningRows } = await supabaseAdmin
@@ -328,15 +437,10 @@ export const runAgents = createServerFn({ method: "POST" })
       //    desk is unavailable.
       const shortlist = results
         .map((x) => {
-          const sector = sectorScore[x.u.sector] ?? 60;
-          const s = combine({
-            monthly: x.m.score, weekly: x.w.score, sector, history: x.history,
-            fundamental: x.f.score, macro, rs: x.r.score, volume: x.v.score,
-            reasoning: { monthly: x.m.reason, weekly: x.w.reason, volume: x.v.reason, rs: x.r.reason, fundamental: x.f.reason },
-          } as any);
-          return { x, s, sector, quality: s.swing + learning.adjust(x.u.sector, x.tags ?? []) };
+          const { s, sector } = scoreStaged(x);
+          return { x, s, sector, quality: s.swing + learning.adjust(x.sector, x.tags ?? []) };
         })
-        .filter(({ x }) => !activeSet.has(x.u.symbol) && x.breakout.in_window && x.breakout.bars_since <= 25 && x.m.score >= 55)
+        .filter(({ x }) => !activeSet.has(x.symbol) && x.breakout?.in_window && x.breakout.bars_since <= 25 && x.monthly_score >= 55)
         .sort((a, b) => b.quality - a.quality)
         .slice(0, 10);
 
@@ -353,11 +457,6 @@ export const runAgents = createServerFn({ method: "POST" })
           }
           const ex = lib.examples.slice(0, 40).map((e) =>
             `${e.label}: trend=${e.monthly_trend ?? "?"}, base=${e.weekly_structure ?? "?"}, vol=${e.volume_behavior ?? "?"}, tags=${e.tags.join("|")}`);
-          const lastClose = (cs: any[], step: number, n: number) => {
-            const out: number[] = [];
-            for (let i = cs.length - 1; i >= 0 && out.length < n; i -= step) out.unshift(Number(cs[i].c.toFixed(2)));
-            return out;
-          };
           const bc = benchmark.map((c: any) => c.c);
           const nRet = bc.length > 30 ? ((bc[bc.length - 1] - bc[bc.length - 31]) / bc[bc.length - 31]) * 100 : 0;
           let sentinel = "(macro sentinel unavailable)";
@@ -369,20 +468,20 @@ export const runAgents = createServerFn({ method: "POST" })
           const { getFundamentals } = await import("./fundamentals.server");
           const risky = new Set<string>();
           for (const it of shortlist) {
-            const f = await getFundamentals(it.x.u.symbol, it.x.u.yahoo_symbol).catch(() => null);
+            const f = await getFundamentals(it.x.symbol, it.x.yahoo_symbol).catch(() => null);
             // Quality gate: never pick risky companies (loss-making, weak financials or heavy debt).
-            if (f && (!f.profitable || f.score < 50 || (f.debtToEquity != null && f.debtToEquity > 2))) { risky.add(it.x.u.symbol); continue; }
+            if (f && (!f.profitable || f.score < 50 || (f.debtToEquity != null && f.debtToEquity > 2))) { risky.add(it.x.symbol); continue; }
             if (f) { (it.s.reasoning as any).fundamental = `REAL FINANCIALS (annual report ${f.asOf}): score ${f.score}/100 — ${f.reason}. Price-quality: ${(it.s.reasoning as any).fundamental}`; it.s.fundamental = Math.round((it.s.fundamental + f.score) / 2); }
           }
-          for (let i = shortlist.length - 1; i >= 0; i--) if (risky.has(shortlist[i].x.u.symbol)) shortlist.splice(i, 1);
+          for (let i = shortlist.length - 1; i >= 0; i--) if (risky.has(shortlist[i].x.symbol)) shortlist.splice(i, 1);
           deliberation = await deliberate({
             candidates: shortlist.map(({ x, s, sector }) => ({
-              symbol: x.u.symbol, name: x.u.name, sector: x.u.sector, ltp: x.q.ltp, change_pct: x.q.changePct,
+              symbol: x.symbol, name: x.name, sector: x.sector, ltp: x.ltp, change_pct: x.change_pct,
               scores: { monthly: s.monthly, weekly: s.weekly, sector, history: s.history, fundamental: s.fundamental, rs: s.rs, volume: s.volume, swing: s.swing },
               reasons: s.reasoning as any, tags: x.tags,
               breakout: x.breakout, sector_score: sector,
-              monthly_closes: lastClose(x.q.candles, 21, 12),
-              weekly_closes: lastClose(x.q.candles, 5, 26),
+              monthly_closes: x.monthly_closes,
+              weekly_closes: x.weekly_closes,
             })),
             rules,
             trainingSummary: ex.length ? ex.join("\n") : "(no training examples yet)",
@@ -399,22 +498,22 @@ export const runAgents = createServerFn({ method: "POST" })
 
       const aiOk = deliberation && !deliberation.error;
       const chosen = aiOk
-        ? shortlist.filter(({ x }) => approvedMap.has(x.u.symbol)).map(({ x, s }) => ({ x, s }))
-        : candidates.filter(({ x }) => !activeSet.has(x.u.symbol)).map(({ x, s }) => ({ x, s }));
+        ? shortlist.filter(({ x }) => approvedMap.has(x.symbol)).map(({ x, s }) => ({ x, s }))
+        : candidates.filter(({ x }) => !activeSet.has(x.symbol)).map(({ x, s }) => ({ x, s }));
 
       const newPicks = chosen.map(({ x, s }) => {
-        const d = approvedMap.get(x.u.symbol);
-        const quoteSnapshot = recommendationQuoteSnapshot(x.q);
+        const d = approvedMap.get(x.symbol);
+        const quoteSnapshot = recommendationQuoteSnapshot({ ltp: x.ltp, priceAsOf: x.price_as_of });
         const agentNotes: Record<string, string> = {};
         if (aiOk) {
           for (const [id, sp] of Object.entries<any>(deliberation.specialists)) {
-            const o = sp.opinions?.find((o: any) => o.symbol === x.u.symbol);
+            const o = sp.opinions?.find((o: any) => o.symbol === x.symbol);
             if (o) agentNotes[`ai_${id}`] = `${o.verdict} (${Math.round(o.score)}): ${o.reasoning}`;
           }
         }
         return {
-          symbol: x.u.symbol, name: x.u.name, sector: x.u.sector,
-          ltp: x.q.ltp,
+          symbol: x.symbol, name: x.name, sector: x.sector,
+          ltp: x.ltp,
           ...quoteSnapshot,
           swing_score: d ? d.conviction : s.swing,
           monthly_score: s.monthly, weekly_score: s.weekly,
@@ -436,7 +535,7 @@ export const runAgents = createServerFn({ method: "POST" })
         symbol: "__DELIBERATION__",
         payload: {
           run_id: run.id, at: new Date().toISOString(),
-          shortlist: shortlist.map(({ x }) => x.u.symbol),
+          shortlist: shortlist.map(({ x }) => x.symbol),
           scanned: results.length,
           ...(deliberation ?? { skipped: "no breakout candidates in the entry window" }),
           picked: newPicks.map((p) => p.symbol),
@@ -449,9 +548,11 @@ export const runAgents = createServerFn({ method: "POST" })
         scanned: universe.length, ranked: rows.length,
       }).eq("id", run.id);
 
+      // Staging rows are only needed while the scan is in flight.
+      await supabaseAdmin.from("scan_staging").delete().eq("run_id", run.id);
+
       return {
         run_id: run.id, scanned: universe.length, ranked: rows.length, new_picks: newPicks.length,
-        
       };
     } catch (e: any) {
       console.error("[runAgents]", e);
