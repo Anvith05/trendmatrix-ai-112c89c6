@@ -62,6 +62,28 @@ async function writeState(st: Omit<StateRow, "beat_at"> & { beat_at?: string | n
   }, { onConflict: "symbol" });
 }
 
+// Compare-and-swap helpers. The heartbeat (beat_at) doubles as a version tag:
+// a stale-recovery or turn-advance only applies if nobody else wrote since we
+// read. This stops the UI poll (loadStateRow) from wiping a freshly-queued
+// round, and stops two concurrent drivers from double-advancing the queue.
+async function casBeat(oldBeat: string | null, mutate: (p: any) => any): Promise<boolean> {
+  const { data: row } = await supabaseAdmin
+    .from("price_cache").select("payload").eq("symbol", STATE_KEY).maybeSingle();
+  const p: any = row?.payload;
+  if (!p) return false;
+  const current = p.beat_at ?? p.started_at ?? null;
+  if (current !== (oldBeat ?? null)) return false;
+  const next = mutate({ ...p });
+  next.beat_at = new Date().toISOString();
+  const { data } = await supabaseAdmin
+    .from("price_cache")
+    .update({ payload: next, updated_at: new Date().toISOString() })
+    .eq("symbol", STATE_KEY)
+    .filter("payload->>beat_at", "eq", oldBeat ?? "")
+    .select("symbol");
+  return (data ?? []).length > 0;
+}
+
 async function loadStateRow(): Promise<StateRow> {
   const { data } = await supabaseAdmin
     .from("price_cache").select("payload").eq("symbol", STATE_KEY).maybeSingle();
@@ -73,8 +95,9 @@ async function loadStateRow(): Promise<StateRow> {
   }
   const st = normalize(p);
   // Recover from a stalled driver: if nothing has moved for a while, go idle.
+  // CAS — only if the heartbeat is still the stale value we just read.
   if (st.mode !== "idle" && st.beat_at && Date.now() - new Date(st.beat_at).getTime() > TURN_STALE_MS) {
-    await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null, stalled: 0 });
+    await casBeat(st.beat_at, (p2) => ({ ...p2, mode: "idle", queue: [], reply_to: null, stalled: 0 }));
     return { ...st, mode: "idle", queue: [], reply_to: null, stalled: 0 };
   }
   return st;
@@ -265,6 +288,14 @@ export async function runDebateTurn(): Promise<{ done: boolean }> {
     if (st.mode !== "idle") await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null, stalled: 0 });
     return { done: true };
   }
+
+  // Claim this turn: refresh the heartbeat, but only if nobody else did since
+  // we read. Two concurrent drivers (e.g. two open tabs) would otherwise both
+  // generate for the same speaker. The heartbeat doubles as the claim token:
+  // a heartbeat younger than 20s means another driver is mid-generation.
+  if (st.beat_at && Date.now() - new Date(st.beat_at).getTime() < 20_000) return { done: false };
+  const claimed = await casBeat(st.beat_at, (p) => ({ ...p }));
+  if (!claimed) return { done: false };
 
   const id = st.queue[0];
   const isMaster = id === "master";

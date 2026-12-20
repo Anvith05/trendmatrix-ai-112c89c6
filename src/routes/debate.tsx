@@ -277,11 +277,11 @@ function DebatePage() {
     if (loopRef.current) return;
     loopRef.current = true;
     try {
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < 80; i++) {
         const r = await turnFn();
         await refresh();
         if (r?.done) break;
-        await new Promise((res) => setTimeout(res, 1500));
+        await new Promise((res) => setTimeout(res, 2000));
       }
     } catch {
       // room state recovers on the next poll / turn
