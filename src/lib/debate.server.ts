@@ -182,6 +182,23 @@ function personaSystem(id: string): string {
 
 // ------------------------------------------------------------- generation
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Gemini's key is rate-limited (~10 req/min). chatCompletions already retries
+// twice quickly; on a 429 that surfaces, wait out the window and try again.
+async function chatWithRateRetry(system: string, user: string, temperature: number): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await chatText({ system, user, kind: "chat", temperature });
+    } catch (e) {
+      const msg = String((e as Error).message ?? e);
+      const isRate = /429|rate limit/i.test(msg);
+      if (!isRate || attempt >= 2) throw e;
+      await sleep(12_000 * (attempt + 1)); // 12s, then 24s
+    }
+  }
+}
+
 async function speak(
   session_id: string,
   id: string,
@@ -191,12 +208,7 @@ async function speak(
   temperature: number,
 ): Promise<void> {
   try {
-    const content = await chatText({
-      system: personaSystem(id),
-      user,
-      kind: "chat",
-      temperature,
-    });
+    const content = await chatWithRateRetry(personaSystem(id), user, temperature);
     const text = clip(content, 1200);
     await insertMessage({
       session_id, speaker: id, content: text || "(no reply)",
@@ -242,14 +254,16 @@ export async function runOpeningDebate(): Promise<void> {
           ? "It is your turn to close the opening round. React to the panel where you agree or disagree, then give your verdict-level take on today's picks."
           : `It is your turn to speak. Give your opening take on today's picks${transcript ? ", reacting to what the panel just said" : ""}. 2-4 short sentences.`);
       await speak(st.session_id, id, user, null, "opening", 0.85);
+      // Space out speakers — the Gemini key allows ~10 requests/minute.
+      await sleep(8000);
     }
   } finally {
     await setGenerating(st.session_id, false);
   }
 }
 
-// Reply wave: the user spoke. All six specialists answer in parallel (each
-// inserts as it finishes), then the Master reads the room and responds last.
+// Reply wave: the user spoke. The six specialists answer in paced batches
+// (each inserts as it finishes), then the Master reads the room and responds last.
 export async function runDebateReplies(userMessage: DebateMessage): Promise<void> {
   const st = await loadStateRow();
   if (st.generating) return;
@@ -265,18 +279,22 @@ export async function runDebateReplies(userMessage: DebateMessage): Promise<void
       .order("id", { ascending: true }).limit(200);
     const transcript = transcriptTail((before ?? []) as DebateMessage[]);
 
+    // Specialists answer in two paced batches of three (rate-limit friendly),
+    // each inserting as it finishes so the UI shows them appear live.
     const specialists = SPEAKER_ORDER.filter((id) => id !== "master");
-    await Promise.all(specialists.map((id) =>
-      speak(
-        st.session_id, id,
-        `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript}\n\n` +
-        `THE USER JUST SAID:\n«${clip(userMessage.content, 800)}»\n\n` +
-        "Respond to the user directly — answer their doubt about the picks, or engage with their opinion. " +
-        "Use the real numbers (conviction, stop-loss, target) when defending a choice. " +
-        "If they made a good point, say so and adjust. 1-3 short sentences.",
-        userMessage.id, "reply", 0.85,
-      ),
-    ));
+    const replyUser =
+      `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript}\n\n` +
+      `THE USER JUST SAID:\n«${clip(userMessage.content, 800)}»\n\n` +
+      "Respond to the user directly — answer their doubt about the picks, or engage with their opinion. " +
+      "Use the real numbers (conviction, stop-loss, target) when defending a choice. " +
+      "If they made a good point, say so and adjust. 1-3 short sentences.";
+    for (let i = 0; i < specialists.length; i += 3) {
+      const batch = specialists.slice(i, i + 3);
+      await Promise.all(batch.map((id) =>
+        speak(st.session_id, id, replyUser, userMessage.id, "reply", 0.85),
+      ));
+      await sleep(8000);
+    }
 
     // Master closes with the room in view.
     const { data: after } = await supabaseAdmin
