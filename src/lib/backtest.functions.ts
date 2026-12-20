@@ -112,6 +112,89 @@ function specFromAI(raw: any): StrategySpecT {
   });
 }
 
+// ---------------------------------------------- offline keyword parser
+// Deterministic fallback so "describe your strategy" still works when every
+// AI key is cooling down. Extracts the common phrases; anything it can't find
+// keeps its default and the user can fine-tune the rule card.
+
+const SECTOR_WORDS: [RegExp, string][] = [
+  [/\bpharma\b/i, "Pharma"], [/\bbank(?:ing|s)?\b/i, "Banking"], [/\b(?:\bit|information tech)\b/i, "IT"],
+  [/\bauto(?:mobile)?\b/i, "Auto"], [/\bfmcg\b/i, "FMCG"], [/\bdefen[cs]e\b/i, "Defence"],
+  [/\bcapital goods\b/i, "Capital Goods"], [/\bpsu\b/i, "PSU Bank"], [/\bmetal/i, "Metals"],
+  [/\breal(?:ty|estate)\b/i, "Realty"], [/\benergy\b/i, "Energy"], [/\bchemical/i, "Chemicals"],
+  [/\bmanufactur/i, "Manufacturing"], [/\binsurance\b/i, "Insurance"], [/\bmedia\b/i, "Media"],
+];
+
+function matchNum(re: RegExp, text: string): number | null {
+  const m = text.match(re);
+  const v = m ? Number((m[1] ?? m[2] ?? m[3] ?? "").replace(/[^\d.]/g, "")) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+export function specFromLocal(text: string): StrategySpecT {
+  const t = text.slice(0, 2000);
+  const sectors = SECTOR_WORDS.filter(([re]) => re.test(t)).map(([, name]) => name);
+
+  const targetPct = matchNum(/(?:target|profit|gain|exit at \+|take)\D{0,12}?(\d+(?:\.\d+)?)\s*%|(\d+(?:\.\d+)?)\s*%\s*(?:profit\s*)?target|\+(\d+(?:\.\d+)?)\s*%/i, t);
+  const stopPct = matchNum(/stop(?:\s*loss)?\D{0,8}?(\d+(?:\.\d+)?)\s*%|-(\d+(?:\.\d+)?)\s*%\s*stop/i, t);
+  const trailing = matchNum(/trailing\s*stop\D{0,8}?(\d+(?:\.\d+)?)\s*%/i, t);
+  const nearHigh = matchNum(/within\s*(\d+(?:\.\d+)?)\s*%\s*of\s*(?:the\s*)?52/i, t);
+  const volMult = matchNum(/volume\D{0,14}?(\d+(?:\.\d+)?)\s*x|(\d+(?:\.\d+)?)\s*x\D{0,10}?volume/i, t);
+
+  let timeStopBars: number | null = null;
+  const hold = t.match(/(\d+)\s*(month|week|year)s?(?:\s*(?:hold(?:ing)?|max(?:imum)?|holding period))?|(?:hold(?:ing)?|never hold(?: more than)?)\D{0,10}?(\d+)\s*(month|week|year)/i);
+  if (hold) {
+    const v = Number(hold[1] ?? hold[3]);
+    const unit = (hold[2] ?? hold[4] ?? "").toLowerCase();
+    if (Number.isFinite(v) && v > 0) {
+      timeStopBars = unit.startsWith("month") ? Math.round(v * 4.33) : unit.startsWith("year") ? Math.round(v * 52) : v;
+    }
+  }
+
+  let rangeYears: 2 | 3 | 5 | 10 | "max" = "max";
+  const yr = t.match(/(?:last|past|over)\s*(2|3|5|10)\s*year/i);
+  if (yr) rangeYears = Number(yr[1]) as 2 | 3 | 5 | 10;
+
+  let smaBars = matchNum(/(\d+)\s*[- ]?week(?:ly)?\s*SMA|SMA\s*(?:of\s*)?(\d+)/i, t) ?? 30;
+  let baseBars = matchNum(/(\d+)\s*[- ]?week(?:ly)?\s*(?:consolidation\s*)?base|base\s*(?:of\s*)?(\d+)\s*[- ]?week/i, t) ?? 30;
+  const maxSymbols = matchNum(/(?:at most|up to|max(?:imum)?)\s*(\d+)\s*symbol/i, t);
+
+  const requireUptrend = /above\s*(?:a\s*)?(?:rising\s*)?(?:\d+\s*[- ]?week(?:ly)?\s*)?(?:SMA|moving average)|rising\s*SMA|in an? uptrend|uptrend/i.test(t);
+  const tightBase = /tight(?:ly)?\s*(?:consolidat|base|rang)/i.test(t);
+  const volumeInPlay = volMult != null || /volume/i.test(t);
+  const nearHighInPlay = nearHigh != null || /52\s*[- ]?week high/i.test(t);
+
+  const label = sectors.length
+    ? `${sectors[0]} ${targetPct ?? 10}% breakout`.slice(0, 60)
+    : `${targetPct ?? 10}% breakout strategy`.slice(0, 60);
+
+  return StrategySpec.parse({
+    label,
+    universe: {
+      kind: sectors.length ? "sector" : "all",
+      sectors,
+      symbols: [],
+      maxSymbols: maxSymbols ?? 120,
+    },
+    rangeYears,
+    entry: {
+      breakout: true,
+      baseBars: Math.min(80, Math.max(10, Math.round(baseBars))),
+      baseMaxRangePct: tightBase ? 15 : null,
+      requireUptrend,
+      smaBars: Math.min(100, Math.max(5, Math.round(smaBars))),
+      volumeSurgeMult: volumeInPlay ? (volMult ?? 1.5) : null,
+      nearHighPct: nearHighInPlay ? (nearHigh ?? 10) : null,
+    },
+    exit: {
+      targetPct: targetPct ?? 10,
+      stopPct: stopPct ?? 5,
+      trailingStopPct: trailing,
+      timeStopBars: timeStopBars ?? 26,
+    },
+  });
+}
+
 // ------------------------------------------------------------- simulation
 
 type SimTrade = {
@@ -380,19 +463,25 @@ export const parseStrategyDescription = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const text = String(data.text ?? "").slice(0, 2000).trim();
     if (!text) throw new Error("Describe your strategy first.");
-    const raw = await chatJSON<any>({
-      kind: "chat",
-      system:
-        "You convert a plain-English stock trading strategy into a JSON rule spec for a weekly-bar backtester over Indian NSE/BSE stocks. " +
-        "Output ONLY the JSON object. Use null for anything the user did not specify. " +
-        "Percentages are plain numbers (10 means 10%). 'range_years' is 2, 3, 5, 10 or 0 for maximum history. " +
-        "universe_kind is 'sector' when the user names sectors (use official sector names like Pharma, Banking, IT, Auto, FMCG, Defence, Capital Goods, PSU Bank, Manufacturing, Metals), " +
-        "'symbols' when the user names specific tickers, else 'all'. " +
-        "Breakout entries mean buying when price closes above the recent consolidation base high; base_bars is the base length in weekly bars. " +
-        "Default exits if unspecified: target_pct 10, stop_pct 5, time_stop_bars 26.",
-      user: text,
-      schema: STRATEGY_JSON_SCHEMA,
-      schemaName: "strategy_spec",
-    });
-    return { spec: specFromAI(raw) };
+    try {
+      const raw = await chatJSON<any>({
+        kind: "chat",
+        system:
+          "You convert a plain-English stock trading strategy into a JSON rule spec for a weekly-bar backtester over Indian NSE/BSE stocks. " +
+          "Output ONLY the JSON object. Use null for anything the user did not specify. " +
+          "Percentages are plain numbers (10 means 10%). 'range_years' is 2, 3, 5, 10 or 0 for maximum history. " +
+          "universe_kind is 'sector' when the user names sectors (use official sector names like Pharma, Banking, IT, Auto, FMCG, Defence, Capital Goods, PSU Bank, Manufacturing, Metals), " +
+          "'symbols' when the user names specific tickers, else 'all'. " +
+          "Breakout entries mean buying when price closes above the recent consolidation base high; base_bars is the base length in weekly bars. " +
+          "Default exits if unspecified: target_pct 10, stop_pct 5, time_stop_bars 26.",
+        user: text,
+        schema: STRATEGY_JSON_SCHEMA,
+        schemaName: "strategy_spec",
+      });
+      return { spec: specFromAI(raw), source: "ai" as const };
+    } catch {
+      // AI unavailable (quota/cooldown) — the deterministic keyword parser
+      // still turns the description into usable rules.
+      return { spec: specFromLocal(text), source: "local" as const };
+    }
   });

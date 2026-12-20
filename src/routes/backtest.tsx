@@ -54,6 +54,7 @@ function BacktestPage() {
   const [description, setDescription] = useState("");
   const [spec, setSpec] = useState<StrategySpecT>(DEFAULT_SPEC);
   const [parsing, setParsing] = useState(false);
+  const [parseSource, setParseSource] = useState<"ai" | "local" | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ stats: any; trades: any[]; runId: string } | null>(null);
@@ -79,6 +80,7 @@ function BacktestPage() {
     try {
       const r = await parse({ data: { text } }) as any;
       setSpec(r.spec);
+      setParseSource(r.source ?? "ai");
     } catch (e) {
       setError(`Could not parse the strategy (${String((e as Error)?.message ?? e)}). You can still set the rules manually below.`);
     } finally {
@@ -168,6 +170,11 @@ function BacktestPage() {
                 {parsing ? "Reading your strategy…" : "Understand strategy"}
               </button>
               <span className="text-xs text-muted-foreground">or edit the rules directly below</span>
+              {parseSource && !parsing && (
+                <span className="text-[11px] text-muted-foreground">
+                  · rules {parseSource === "ai" ? "read by the AI" : "inferred from keywords (AI offline)"} — fine-tune below
+                </span>
+              )}
             </div>
           </div>
 
