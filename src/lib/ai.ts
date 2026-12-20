@@ -48,11 +48,11 @@ const PROVIDER_DEFAULTS: Record<Provider, { chat: string; reasoning: string; vis
   openrouter: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
   custom: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
   lovable: { chat: DEFAULT_CHAT_MODEL, reasoning: DEFAULT_REASONING_MODEL, vision: DEFAULT_VISION_MODEL },
-  // gemini-2.5-pro is not available on every key (404 "model not found"), and
-  // the whole deliberation layer rides on the reasoning model — default to the
-  // widely available flash tier so agents never fall over; override with
-  // AI_REASONING_MODEL when a stronger model is provisioned.
-  gemini: { chat: "gemini-2.5-flash", reasoning: "gemini-2.5-flash", vision: "gemini-2.5-flash" },
+  // Gemini model IDs for Google's OpenAI-compatible endpoint. NOTE: Google
+  // blocks the 2.5 generation for newer API keys ("no longer available to new
+  // users") — both gemini-2.5-pro and gemini-2.5-flash 404 — so the 3.5
+  // generation is the safe default. Override with AI_MODEL / AI_REASONING_MODEL.
+  gemini: { chat: "gemini-3.5-flash", reasoning: "gemini-3.5-flash", vision: "gemini-3.5-flash" },
   openai: { chat: "gpt-4o-mini", reasoning: "gpt-4o", vision: "gpt-4o-mini" },
 };
 
