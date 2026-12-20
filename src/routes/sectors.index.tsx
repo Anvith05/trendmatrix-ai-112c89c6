@@ -2,7 +2,6 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { SiteNav } from "@/components/SiteNav";
-import { sectors as MOCK_SECTORS } from "@/lib/mockData";
 import { getSectorHeatmap } from "@/lib/market.functions";
 import { RefreshCw } from "lucide-react";
 
@@ -29,9 +28,9 @@ function SectorsPage() {
     refetchOnWindowFocus: true,
   });
 
-  const live = data?.sectors ?? [];
-  const sorted = live.length ? live : [...MOCK_SECTORS].sort((a, b) => b.syncScore - a.syncScore);
-  const isLive = live.length > 0;
+  // Live scan data only — no synthetic seed scores.
+  const sorted = data?.sectors ?? [];
+  const isLive = sorted.length > 0;
 
   return (
     <div className="min-h-screen">
@@ -48,7 +47,7 @@ function SectorsPage() {
           <div className="text-right text-[11px] font-mono text-muted-foreground">
             <div className="flex items-center justify-end gap-2">
               <span className={`h-2 w-2 rounded-full ${isLive ? "bg-success" : "bg-muted-foreground"}`} />
-              {isLive ? "LIVE agent run" : "Seed data (awaiting first run)"}
+              {isLive ? "LIVE agent run" : "no scan data yet"}
             </div>
             <div className="mt-1">
               {data?.run?.finished_at ? `Run ${new Date(data.run.finished_at).toLocaleTimeString()}` : ""}
@@ -63,6 +62,12 @@ function SectorsPage() {
           </div>
         </div>
 
+        {!isLive && (
+          <div className="rounded-xl glass p-10 text-center text-sm text-muted-foreground">
+            No live sector data yet. The heatmap fills in after the first scan —
+            open the dashboard and hit <span className="font-semibold text-primary">Run agents</span>.
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
           {sorted.map((s) => {
             const intensity = Math.min(1, s.syncScore / 100);

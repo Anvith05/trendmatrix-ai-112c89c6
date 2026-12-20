@@ -11,6 +11,9 @@ import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 export default defineConfig({
   tanstackStart: {
     server: { entry: "server" },
+    // Split the JS bundle per route — the app shipped as one giant chunk,
+    // which made every page slow to load.
+    autoCodeSplitting: true,
   },
   // Deployment target auto-detection:
   //   - On Vercel (VERCEL env set, or NITRO_PRESET=vercel) -> Nitro "vercel" preset

@@ -248,15 +248,17 @@ export async function startOpening(): Promise<void> {
   await writeState({ session_id: st.session_id, mode: "opening", queue, reply_to: null, stalled: 0 });
 }
 
-// Queue the reply wave: the user spoke. The Master always answers; two
-// specialists are chosen for relevance (keyword match, with rotation so the
-// whole panel chips in over a conversation). Cheap on quota, still a debate.
+// Queue the reply to a user message. To save tokens, EXACTLY ONE panelist
+// answers: the most relevant one is picked by keyword match (the Master takes
+// final-decision questions). Ties rotate so the whole panel chips in over a
+// conversation. One AI call per question — ~85% cheaper than the full panel.
 export async function startReplies(userMessage: DebateMessage): Promise<void> {
   const st = await loadStateRow();
   if (st.mode !== "idle") return;
 
   const text = userMessage.content.toLowerCase();
   const scored: Array<[string, number]> = [
+    ["master",        /(master|verdict|final|approve|approved|reject|decision|decide|why.*(pick|choos|select)|should.*(buy|pick|hold|sell)|conviction|overall)/.test(text) ? 3 : 0],
     ["sector",        /(sector|industry|peer|leadership|space|theme)/.test(text) ? 2 : 0],
     ["monthly",       /(monthly|trend|ema|higher|falling|downtrend|uptrend|6.?month|six month)/.test(text) ? 2 : 0],
     ["weekly",        /(weekly|base|breakout|consolidat|range|stop|support|resistance|risk|entry|exit)/.test(text) ? 2 : 0],
@@ -264,20 +266,15 @@ export async function startReplies(userMessage: DebateMessage): Promise<void> {
     ["fundamental",   /(fundamental|earning|profit|roce|debt|valuation|result|quarter|growth|quality)/.test(text) ? 2 : 0],
     ["macro",         /(macro|market|nifty|global|rbi|rate|inflation|vix|dollar|crude|fii|regime|news)/.test(text) ? 2 : 0],
   ];
-  // Rotation tiebreak: prefer specialists who haven't answered recently.
+  // Rotation tiebreak: prefer panelists who haven't answered recently.
   const recent = new Set(
     (await readMessages(st.session_id)).slice(-20)
       .filter((m) => m.meta?.kind === "reply").map((m) => m.speaker),
   );
   scored.sort((a, b) => (b[1] - (recent.has(b[0]) ? 1 : 0)) - (a[1] - (recent.has(a[0]) ? 1 : 0)));
-  const chosen = scored.filter(([, s]) => s > 0).slice(0, 2).map(([id]) => id);
-  while (chosen.length < 2) {
-    const extra = scored.map(([id]) => id).find((id) => !chosen.includes(id));
-    if (!extra) break;
-    chosen.push(extra);
-  }
-
-  await writeState({ session_id: st.session_id, mode: "replies", queue: [...chosen, "master"], reply_to: userMessage.id, stalled: 0 });
+  // Most relevant panelist wins; on no keyword match the rotation pick answers.
+  const winner = scored[0][0];
+  await writeState({ session_id: st.session_id, mode: "replies", queue: [winner], reply_to: userMessage.id, stalled: 0 });
 }
 
 // Generate exactly one panelist's message, then advance the queue. This is
@@ -313,15 +310,17 @@ export async function runDebateTurn(): Promise<{ done: boolean }> {
     const userMsg = messages.find((m) => m.id === st.reply_to);
     const said = userMsg ? clip(userMsg.content, 800) : "(the user's message)";
     if (isMaster) {
-      user = `DATA:\n${context}\n\nTHE ROOM (the user spoke and the panel answered):\n${transcript}\n\n` +
-        "Add the final-arbiter perspective: defend or revise today's picks in light of what the user raised, " +
-        "and end with one clear takeaway for them. 2-4 short sentences.";
+      user = `DATA:\n${context}\n\nTHE ROOM SO FAR:\n${transcript}\n\n` +
+        `THE USER JUST SAID:\n«${said}»\n\n` +
+        "You are the panelist this question was routed to — answer it directly and completely, " +
+        "with the final-arbiter perspective: defend or revise today's picks in light of what the user raised, " +
+        "and end with one clear takeaway. Use the real numbers (conviction, stop-loss, target). 2-4 short sentences.";
     } else {
       user = `DATA:\n${context}\n\nDEBATE SO FAR:\n${transcript}\n\n` +
         `THE USER JUST SAID:\n«${said}»\n\n` +
-        "Respond to the user directly — answer their doubt about the picks, or engage with their opinion. " +
-        "Use the real numbers (conviction, stop-loss, target) when defending a choice. " +
-        "If they made a good point, say so and adjust. 1-3 short sentences.";
+        "You are the panelist this question was routed to — answer it directly and completely on behalf of the panel. " +
+        "Engage with their doubt or opinion, and use the real numbers (conviction, stop-loss, target) when defending a choice. " +
+        "If they made a good point, say so and adjust. 2-4 short sentences.";
     }
   }
 

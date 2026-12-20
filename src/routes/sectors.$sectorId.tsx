@@ -2,7 +2,6 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { SiteNav } from "@/components/SiteNav";
-import { sectors as MOCK_SECTORS, stocksForSector } from "@/lib/mockData";
 import { getSectorDetail } from "@/lib/market.functions";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 
@@ -29,12 +28,10 @@ function SectorDetail() {
     refetchInterval: 60_000,
   });
 
-  const mockSector = MOCK_SECTORS.find((s) => s.id === sectorId);
-  const sector = data?.sector ?? mockSector ?? null;
+  // Live scan data only — no synthetic seed fallback.
+  const sector = data?.sector ?? null;
   const isLive = Boolean(data?.sector);
-  const stocks = isLive
-    ? (data!.stocks as any[])
-    : stocksForSector(sectorId).sort((a, b) => b.swingScore - a.swingScore);
+  const stocks = (data?.stocks as any[]) ?? [];
 
   if (!sector) {
     return (
@@ -65,7 +62,7 @@ function SectorDetail() {
               <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-primary">
                 Sector intelligence
                 <span className={`h-1.5 w-1.5 rounded-full ${isLive ? "bg-success" : "bg-muted-foreground"}`} />
-                <span className="text-muted-foreground">{isLive ? "live" : "seed"}</span>
+                <span className="text-muted-foreground">live</span>
                 <button onClick={() => refetch()} className="inline-flex items-center gap-1 normal-case text-muted-foreground hover:text-foreground">
                   <RefreshCw className={`h-3 w-3 ${isFetching ? "animate-spin" : ""}`} />
                   {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : ""}

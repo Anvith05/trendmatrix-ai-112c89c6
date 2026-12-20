@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { SiteNav } from "@/components/SiteNav";
 import { PinPrompt, useChatPinUnlocked } from "@/components/PinGate";
-import { agents } from "@/lib/mockData";
 import { getAgentChat, sendAgentChat, backtestWeekly, getLatestDeliberation } from "@/lib/market.functions";
 import { ChevronRight, Cpu, CheckCircle2, XCircle, MessageSquare, Send, Loader2, Sparkles } from "lucide-react";
 
@@ -18,6 +17,19 @@ export const Route = createFileRoute("/agents")({ component: AgentsPage,
   ] }),
 });
 
+// The real pipeline stages. Status and opinions below come from the live
+// deliberation record — no synthetic counters.
+const AGENTS = [
+  { id: "data", name: "Live Market Data AI" },
+  { id: "sector", name: "Sector Sync AI" },
+  { id: "monthly", name: "Monthly Trend AI" },
+  { id: "weekly", name: "Weekly Consolidation AI" },
+  { id: "history", name: "Historical Pattern AI" },
+  { id: "fundamental", name: "Fundamental Validation AI" },
+  { id: "macro", name: "Macro / News AI" },
+  { id: "master", name: "Master Conviction AI" },
+] as const;
+
 const ROLE: Record<string, string> = {
   data: "Pulls live daily OHLCV for every NSE/BSE stock and sector ETF from Yahoo Finance, then builds a breakout shortlist.",
   sector: "AI agent: judges whether the stock's sector is genuinely leading.",
@@ -26,7 +38,7 @@ const ROLE: Record<string, string> = {
   history: "AI agent: compares the setup with your training charts and journal lessons.",
   fundamental: "AI agent: checks price-quality, liquidity and momentum health.",
   macro: "AI agent: checks whether the market regime supports new long entries.",
-  master: "AI agent: reads every specialist opinion and makes the final, accountable call (max 5).",
+  master: "AI agent: reads every specialist opinion and makes the final, accountable call — max 3 picks, conviction 75+, never a filler pick.",
 };
 
 function isCreditExhaustion(value: unknown) {
@@ -107,7 +119,7 @@ function Agents() {
         </div>
 
         <div className="space-y-3">
-          {agents.map((a, i) => {
+          {AGENTS.map((a, i) => {
             const r = view(a.id);
             const status = statusFor(a.id);
             return (
@@ -151,7 +163,7 @@ function Agents() {
                     </div>
                   </div>
                 </div>
-                {i < agents.length - 1 && (
+                {i < AGENTS.length - 1 && (
                   <div className="absolute -bottom-3 left-9 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-card border border-border">
                     <ChevronRight className="h-3 w-3 rotate-90 text-primary" />
                   </div>
