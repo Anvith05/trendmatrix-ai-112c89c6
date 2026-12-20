@@ -39,6 +39,7 @@ type StateRow = {
   mode: DebateMode;
   queue: string[];
   reply_to: number | null;
+  stalled: number;
   beat_at: string | null;
 };
 
@@ -48,6 +49,7 @@ function normalize(p: any): StateRow {
     mode: (p?.mode ?? (p?.generating ? "opening" : "idle")) as DebateMode,
     queue: Array.isArray(p?.queue) ? p.queue : [],
     reply_to: typeof p?.reply_to === "number" ? p.reply_to : null,
+    stalled: typeof p?.stalled === "number" ? p.stalled : 0,
     beat_at: p?.beat_at ?? p?.started_at ?? null,
   };
 }
@@ -65,15 +67,15 @@ async function loadStateRow(): Promise<StateRow> {
     .from("price_cache").select("payload").eq("symbol", STATE_KEY).maybeSingle();
   const p: any = data?.payload;
   if (!p?.session_id) {
-    const fresh = { session_id: crypto.randomUUID(), mode: "idle" as const, queue: [], reply_to: null };
+    const fresh = { session_id: crypto.randomUUID(), mode: "idle" as const, queue: [], reply_to: null, stalled: 0 };
     await writeState(fresh);
     return { ...fresh, beat_at: new Date().toISOString() };
   }
   const st = normalize(p);
-  // Recover from a crashed turn: if the engine stalled mid-round, go idle.
+  // Recover from a stalled driver: if nothing has moved for a while, go idle.
   if (st.mode !== "idle" && st.beat_at && Date.now() - new Date(st.beat_at).getTime() > TURN_STALE_MS) {
-    await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null });
-    return { ...st, mode: "idle", queue: [], reply_to: null };
+    await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null, stalled: 0 });
+    return { ...st, mode: "idle", queue: [], reply_to: null, stalled: 0 };
   }
   return st;
 }
@@ -122,7 +124,7 @@ export async function resetDebate(): Promise<DebateState> {
   const session_id = crypto.randomUUID();
   // Old transcripts stay in debate_messages (nothing is deleted) — the room
   // simply moves to a fresh session.
-  await writeState({ session_id, mode: "idle", queue: [], reply_to: null });
+  await writeState({ session_id, mode: "idle", queue: [], reply_to: null, stalled: 0 });
   return { session_id, mode: "idle", queue: [], reply_to: null, messages: [] };
 }
 
@@ -220,17 +222,39 @@ export async function startOpening(): Promise<void> {
   const queue = SPEAKER_ORDER.filter((id) => !already.has(id));
   if (!queue.length) return;
 
-  await writeState({ session_id: st.session_id, mode: "opening", queue, reply_to: null });
+  await writeState({ session_id: st.session_id, mode: "opening", queue, reply_to: null, stalled: 0 });
 }
 
-// Queue the reply wave: the user spoke. Specialists answer (batches are
-// unnecessary now — turns are inherently paced), Master closes. Fast.
+// Queue the reply wave: the user spoke. The Master always answers; two
+// specialists are chosen for relevance (keyword match, with rotation so the
+// whole panel chips in over a conversation). Cheap on quota, still a debate.
 export async function startReplies(userMessage: DebateMessage): Promise<void> {
   const st = await loadStateRow();
   if (st.mode !== "idle") return;
 
-  const queue = [...SPEAKER_ORDER]; // specialists first, master last
-  await writeState({ session_id: st.session_id, mode: "replies", queue, reply_to: userMessage.id });
+  const text = userMessage.content.toLowerCase();
+  const scored: Array<[string, number]> = [
+    ["sector",        /(sector|industry|peer|leadership|space|theme)/.test(text) ? 2 : 0],
+    ["monthly",       /(monthly|trend|ema|higher|falling|downtrend|uptrend|6.?month|six month)/.test(text) ? 2 : 0],
+    ["weekly",        /(weekly|base|breakout|consolidat|range|stop|support|resistance|risk|entry|exit)/.test(text) ? 2 : 0],
+    ["history",       /(history|historical|past|pattern|similar|before|last time|repeat)/.test(text) ? 2 : 0],
+    ["fundamental",   /(fundamental|earning|profit|roce|debt|valuation|result|quarter|growth|quality)/.test(text) ? 2 : 0],
+    ["macro",         /(macro|market|nifty|global|rbi|rate|inflation|vix|dollar|crude|fii|regime|news)/.test(text) ? 2 : 0],
+  ];
+  // Rotation tiebreak: prefer specialists who haven't answered recently.
+  const recent = new Set(
+    (await readMessages(st.session_id)).slice(-20)
+      .filter((m) => m.meta?.kind === "reply").map((m) => m.speaker),
+  );
+  scored.sort((a, b) => (b[1] - (recent.has(b[0]) ? 1 : 0)) - (a[1] - (recent.has(a[0]) ? 1 : 0)));
+  const chosen = scored.filter(([, s]) => s > 0).slice(0, 2).map(([id]) => id);
+  while (chosen.length < 2) {
+    const extra = scored.map(([id]) => id).find((id) => !chosen.includes(id));
+    if (!extra) break;
+    chosen.push(extra);
+  }
+
+  await writeState({ session_id: st.session_id, mode: "replies", queue: [...chosen, "master"], reply_to: userMessage.id, stalled: 0 });
 }
 
 // Generate exactly one panelist's message, then advance the queue. This is
@@ -238,7 +262,7 @@ export async function startReplies(userMessage: DebateMessage): Promise<void> {
 export async function runDebateTurn(): Promise<{ done: boolean }> {
   const st = await loadStateRow();
   if (st.mode === "idle" || !st.queue.length) {
-    if (st.mode !== "idle") await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null });
+    if (st.mode !== "idle") await writeState({ session_id: st.session_id, mode: "idle", queue: [], reply_to: null, stalled: 0 });
     return { done: true };
   }
 
@@ -270,49 +294,59 @@ export async function runDebateTurn(): Promise<{ done: boolean }> {
     }
   }
 
-  // Generate this turn's message (with one patient rate-limit retry).
-  let saved = false;
-  for (let attempt = 0; attempt < 2 && !saved; attempt++) {
-    try {
-      const content = await chatText({
-        system: personaSystem(id),
-        user,
-        kind: "chat",
-        temperature: 0.85,
+  // Generate this turn's message. On a rate limit the speaker stays at the
+  // head of the queue and is retried on the next turn; only after two stalled
+  // turns do we record their silence and move on.
+  try {
+    const content = await chatText({
+      system: personaSystem(id),
+      user,
+      kind: "chat",
+      temperature: 0.85,
+    });
+    await insertMessage({
+      session_id: st.session_id, speaker: id,
+      content: clip(content, 1200) || "(no reply)",
+      reply_to: st.mode === "replies" ? st.reply_to : null,
+      kind: st.mode === "replies" ? "reply" : "opening",
+    });
+    const queue = st.queue.slice(1);
+    await writeState({
+      session_id: st.session_id,
+      mode: queue.length ? st.mode : "idle",
+      queue,
+      reply_to: queue.length ? st.reply_to : null,
+      stalled: 0,
+    });
+    return { done: queue.length === 0 };
+  } catch (e) {
+    const msg = String((e as Error).message ?? e);
+    const isRate = /429|rate limit/i.test(msg);
+    const stalled = st.stalled + 1;
+    if (isRate && stalled < 2) {
+      // leave the queue intact — retry this speaker on the next turn
+      await writeState({
+        session_id: st.session_id, mode: st.mode,
+        queue: st.queue, reply_to: st.reply_to, stalled,
       });
-      await insertMessage({
-        session_id: st.session_id, speaker: id,
-        content: clip(content, 1200) || "(no reply)",
-        reply_to: st.mode === "replies" ? st.reply_to : null,
-        kind: st.mode === "replies" ? "reply" : "opening",
-      });
-      saved = true;
-    } catch (e) {
-      const msg = String((e as Error).message ?? e);
-      const isRate = /429|rate limit/i.test(msg);
-      if (!isRate || attempt === 1) {
-        await insertMessage({
-          session_id: st.session_id, speaker: "system",
-          content: `${PERSONAS[id].name} couldn't speak just now (${clip(msg, 120)}).`,
-          reply_to: st.mode === "replies" ? st.reply_to : null,
-          kind: "system",
-        });
-        saved = true;
-      } else {
-        await sleep(20_000); // wait out the rate window, then one more try
-      }
+      return { done: false };
     }
+    await insertMessage({
+      session_id: st.session_id, speaker: "system",
+      content: `${PERSONAS[id].name} couldn't speak just now (${clip(msg, 120)}).`,
+      reply_to: st.mode === "replies" ? st.reply_to : null,
+      kind: "system",
+    });
+    const queue = st.queue.slice(1);
+    await writeState({
+      session_id: st.session_id,
+      mode: queue.length ? st.mode : "idle",
+      queue,
+      reply_to: queue.length ? st.reply_to : null,
+      stalled: 0,
+    });
+    return { done: queue.length === 0 };
   }
-
-  // Advance the queue (heartbeat beats the stale-turn recovery).
-  const queue = st.queue.slice(1);
-  await writeState({
-    session_id: st.session_id,
-    mode: queue.length ? st.mode : "idle",
-    queue,
-    reply_to: queue.length ? st.reply_to : null,
-  });
-  return { done: queue.length === 0 };
 }
 
 // Drive turns in a loop with pacing (used by the ops API "run" action).
