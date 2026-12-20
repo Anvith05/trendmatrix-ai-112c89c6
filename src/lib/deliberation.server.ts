@@ -147,7 +147,10 @@ export async function deliberate(input: {
   );
   if (fatal && fatal.status === "rejected") throw fatal.reason;
   const ok = Object.values(specialists).filter((s) => !s.error).length;
-  if (ok < 3) throw new AgentGatewayError(503, "Too few specialist agents responded");
+  if (ok < 3) {
+    const detail = Object.entries(specialists).map(([id, s]) => `${id}=${s.error ?? "ok"}`).join(" ; ");
+    throw new AgentGatewayError(503, `Too few specialist agents responded: ${detail}`);
+  }
 
   const board = candidates.map((c) => ({
     symbol: c.symbol, name: c.name, sector: c.sector, ltp: c.ltp,

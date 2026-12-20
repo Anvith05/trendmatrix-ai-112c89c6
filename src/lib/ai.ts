@@ -192,16 +192,43 @@ export async function chatCompletions(body: ChatBody): Promise<any> {
       ? `${cfg.baseUrl}/chat/completions/v1`
       : `${cfg.baseUrl}/chat/completions`;
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-  });
+  let res: Response | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(90_000),
+      });
+    } catch (e) {
+      lastErr = e; // network hiccup — retry
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      continue;
+    }
+    if (res.status === 429 || res.status === 502 || res.status === 503) {
+      await res.text().catch(() => "");
+      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      continue;
+    }
+    break;
+  }
+  if (!res) throw new AIError(500, `AI gateway unreachable: ${String((lastErr as Error)?.message ?? lastErr)}`);
   if (!res.ok) {
     const t = await res.text().catch(() => "");
     throw mapHttpError(res.status, t);
   }
   return res.json();
+}
+
+/** Gemini can return `content` as a string or as an array of typed parts. */
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((p: any) => (typeof p === "string" ? p : (p?.text ?? p?.content ?? ""))).join("");
+  }
+  return content == null ? "" : String(content);
 }
 
 /** Plain-text completion helper. */
@@ -222,7 +249,7 @@ export async function chatText(opts: {
     messages,
     ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
   });
-  return json?.choices?.[0]?.message?.content ?? "";
+  return contentText(json?.choices?.[0]?.message?.content);
 }
 
 function extractJsonObject(text: string): unknown {
@@ -250,6 +277,7 @@ export async function chatJSON<T>(opts: {
     { role: "system", content: opts.system },
     { role: "user", content: opts.user },
   ];
+  const failures: string[] = [];
 
   // 1) Strict json_schema
   try {
@@ -261,11 +289,12 @@ export async function chatJSON<T>(opts: {
         json_schema: { name: opts.schemaName, strict: true, schema: opts.schema },
       },
     });
-    const content = json?.choices?.[0]?.message?.content;
+    const content = contentText(json?.choices?.[0]?.message?.content);
     if (content) return JSON.parse(content) as T;
     throw new AIError(500, `${opts.schemaName}: empty response`);
   } catch (e) {
     if (e instanceof AIError && e.status >= 500 && e.status !== 500) throw e;
+    failures.push(`json_schema: ${String((e as Error)?.message ?? e)}`);
     // fall through to json_object
   }
 
@@ -279,18 +308,24 @@ export async function chatJSON<T>(opts: {
       ],
       response_format: { type: "json_object" },
     });
-    const content = json?.choices?.[0]?.message?.content;
+    const content = contentText(json?.choices?.[0]?.message?.content);
     if (content) return JSON.parse(content) as T;
   } catch (e) {
     if (e instanceof AIError && e.status >= 500 && e.status !== 500) throw e;
+    failures.push(`json_object: ${String((e as Error)?.message ?? e)}`);
   }
 
   // 3) Plain text + JSON extraction
-  const text = await chatText({
-    system: `${opts.system}\n\nRespond ONLY with a JSON object matching this JSON schema (no markdown, no commentary):\n${JSON.stringify(opts.schema)}`,
-    user: opts.user,
-    model,
-    kind: opts.kind ?? "reasoning",
-  });
-  return extractJsonObject(text) as T;
+  try {
+    const text = await chatText({
+      system: `${opts.system}\n\nRespond ONLY with a JSON object matching this JSON schema (no markdown, no commentary):\n${JSON.stringify(opts.schema)}`,
+      user: opts.user,
+      model,
+      kind: opts.kind ?? "reasoning",
+    });
+    return extractJsonObject(text) as T;
+  } catch (e) {
+    failures.push(`text: ${String((e as Error)?.message ?? e)}`);
+    throw new AIError(500, `${opts.schemaName} failed — ${failures.join(" | ").slice(0, 500)}`);
+  }
 }
